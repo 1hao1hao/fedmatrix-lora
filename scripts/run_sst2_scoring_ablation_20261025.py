@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SST-2 scoring/granularity ablation without altering the main methods.
+"""GLUE scoring/granularity ablation without altering the main methods.
 
 All four variants use the existing FedEnv, training, aggregation and MCKP.
 Only the isolated proxy score source or physical-layer menu generator is
@@ -39,15 +39,25 @@ from utils.evaluation_runner import EvaluationRunner
 from utils.options import args_parser
 
 
-VARIANTS = ("Full", "Server-Proxy", "Layer-Level", "No-Depth")
+VARIANTS = ("Full", "Server-Proxy", "Layer-Level", "No-Depth",
+            "Greedy-Schedule", "Random-Schedule", "Local-Norm")
 
 
 def parse():
     parser = argparse.ArgumentParser()
     parser.add_argument("--variant", required=True, choices=VARIANTS)
     parser.add_argument("--seed", required=True, type=int, choices=[2024, 2025, 2026])
+    parser.add_argument("--dataset", choices=["sst2", "qnli", "qqp", "mnli"], default="sst2")
+    parser.add_argument("--distribution", choices=["iid", "dirichlet:1.0", "dirichlet:0.1"], default="dirichlet:1.0")
+    parser.add_argument("--budget", type=int, default=7200)
+    parser.add_argument("--rounds", type=int, default=80)
+    parser.add_argument("--proxy-batches-per-refresh", type=int, default=10)
+    parser.add_argument("--experiment-prefix", default="SCORE_ABL_20261025")
     parser.add_argument("--pilot", action="store_true")
-    return parser.parse_args()
+    cli = parser.parse_args()
+    if cli.budget <= 0 or cli.rounds <= 0 or not 1 <= cli.proxy_batches_per_refresh <= 16:
+        parser.error("budget/rounds must be positive; proxy batches must be 1..16")
+    return cli
 
 
 def seed_all(seed):
@@ -104,6 +114,7 @@ def physical_layer_menus(client: Client, deadline: float):
 class AblationServer(Server):
     variant = "Full"
     proxy_dataset = None
+    proxy_batches_per_refresh = 10
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -113,7 +124,7 @@ class AblationServer(Server):
             for client in self.clients.values():
                 client.generate_configurations = MethodType(physical_layer_menus, client)
         if self.variant == "Server-Proxy":
-            if self.proxy_dataset is None or len(self.proxy_dataset) < 16:
+            if self.proxy_dataset is None or len(self.proxy_dataset) < 16 * self.proxy_batches_per_refresh:
                 raise RuntimeError("Independent server proxy split is missing")
             for client in self.clients.values():
                 client.calculate_local_gradients = MethodType(
@@ -124,6 +135,41 @@ class AblationServer(Server):
             source = "independent_train_server_proxy"
         return super()._write_score_trace(method, clients, source, scoring_method, global_max)
 
+    def _build_client_utility_scores(self, client, base_scores, global_max,
+                                     agreement_scores, allocation_strategy=""):
+        if self.variant == "Local-Norm":
+            local_max = float(np.max(np.asarray(base_scores, dtype=float)))
+            global_max = local_max if np.isfinite(local_max) and local_max > 1e-9 else 1.0
+        return super()._build_client_utility_scores(
+            client, base_scores, global_max, agreement_scores, allocation_strategy)
+
+    def integrated_scheduling(self, all_configs, budget):
+        if self.variant == "Greedy-Schedule":
+            chosen, delay = self._greedy_schedule(all_configs, budget, mode="value_cost")
+        elif self.variant == "Random-Schedule":
+            groups = defaultdict(list)
+            for config in all_configs:
+                groups[config.client_id].append(config)
+            rng = random.Random(self.args.seed + 10007 * self.round_k)
+            client_ids = list(groups)
+            rng.shuffle(client_ids)
+            chosen = []
+            remaining = float(budget)
+            for client_id in client_ids:
+                feasible_options = [config for config in groups[client_id]
+                                    if config.cost <= remaining]
+                if feasible_options:
+                    config = rng.choice(feasible_options)
+                    chosen.append(config)
+                    remaining -= config.cost
+            delay = max((config.delay for config in chosen), default=0.0)
+        else:
+            return super().integrated_scheduling(all_configs, budget)
+        if (sum(config.cost for config in chosen) > budget + 1e-9 or
+                len({config.client_id for config in chosen}) != len(chosen)):
+            raise RuntimeError("Scheduling ablation violated a hard constraint")
+        return chosen, delay
+
     def run_federated_round(self, C_k, T_max, current_performance, do_evaluate=True, allocation_strategy="Random_FIM"):
         next_round = self.round_k + 1
         self.proxy_profile_sec = 0.0
@@ -133,11 +179,10 @@ class AblationServer(Server):
             try:
                 start = time.perf_counter()
                 proxy_parts = []
-                for part in range(len(self.clients)):
+                for part in range(self.proxy_batches_per_refresh):
                     reference.dataset = self.proxy_dataset
                     reference.data_indices = list(range(part * 16, (part + 1) * 16))
-                    # Match one local mini-batch per client with equally many
-                    # disjoint proxy mini-batches, averaged into one shared score.
+                    # Use disjoint proxy mini-batches, averaged into one shared score.
                     proxy_parts.append(Client.calculate_local_gradients(
                         reference, self.global_lora_weights,
                         scoring_method="fim", apply_depth_scaling=True))
@@ -173,10 +218,10 @@ def main():
     finally:
         sys.argv = original_argv
     seed_all(cli.seed)
-    args.dataset = "sst2"
-    args.distribution = "dirichlet:1.0"
-    args.total_budget = 7200
-    args.max_rounds = 2 if cli.pilot else 80
+    args.dataset = cli.dataset
+    args.distribution = cli.distribution
+    args.total_budget = cli.budget
+    args.max_rounds = 2 if cli.pilot else cli.rounds
     args.local_bs = 16
     args.local_ep = 1
     args.lr = 1e-5
@@ -193,12 +238,16 @@ def main():
     args.log_selection_analysis = True
     args.position_calibration_mode = "legacy"
     args.score_utility_mode = "raw"
-    args.experiment_id = f"SCORE_ABL_20261025_SST2_D1_{cli.variant.replace('-', '')}_seed{cli.seed}"
+    distribution_tag = {"iid": "IID", "dirichlet:1.0": "D1", "dirichlet:0.1": "D01"}[cli.distribution]
+    args.experiment_id = (
+        f"{cli.experiment_prefix}_{cli.dataset.upper()}_{distribution_tag}"
+        f"_B{cli.budget}_R{cli.rounds}_{cli.variant.replace('-', '')}_seed{cli.seed}"
+    )
     suffix = f"_{os.environ.get('SLURM_JOB_ID', datetime.now().strftime('%Y%m%d_%H%M%S'))}"
     if cli.pilot:
         args.experiment_id += "_PILOT"
     args.run_id = args.experiment_id + suffix
-    output = ROOT / "evaluation_results/sst2" / args.run_id
+    output = ROOT / "evaluation_results" / cli.dataset / args.run_id
     output.mkdir(parents=True, exist_ok=False)
     args.trace_dir = str(output / "traces")
 
@@ -221,18 +270,21 @@ def main():
                             collate_fn=custom_collate_fn_for_generation, num_workers=0)
     AblationServer.variant = cli.variant
     AblationServer.proxy_dataset = proxy
+    AblationServer.proxy_batches_per_refresh = cli.proxy_batches_per_refresh
     fed_env_module.Server = AblationServer
+    strategy = "Random_FIM_NoDepth" if cli.variant == "No-Depth" else "Random_FIM"
     env = FedEnv(
         args=args, tokenizer=tokenizer, train_dataset=private, test_dataset=test,
         val_loader=val_loader, small_val_loader=proxy_loader, val_text_labels=None,
-        global_model=model, allocation_strategy="Random_FIM")
-    strategy = "Random_FIM_NoDepth" if cli.variant == "No-Depth" else "Random_FIM"
+        global_model=model, allocation_strategy=strategy)
+    if env.allocation_strategy != strategy:
+        raise RuntimeError("Ablation strategy was not connected to FedEnv")
     schedule = BudgetScheduleStrategy(total_budget=args.total_budget,
                                       max_rounds=args.max_rounds,
                                       per_round_cap=args.num_clients * args.client_l_max,
                                       min_ratio=0.1, max_ratio=1.0)
     metadata = {
-        "run_id": args.run_id, "experiment_id": args.experiment_id, "dataset": "sst2",
+        "run_id": args.run_id, "experiment_id": args.experiment_id, "dataset": cli.dataset,
         "distribution": args.distribution, "method": cli.variant, "method_raw": strategy,
         "seed": cli.seed, "metric": "validation_accuracy",
         "config_path": "scripts/run_sst2_scoring_ablation_20261025.py",
@@ -241,11 +293,15 @@ def main():
         "proxy_indices_sha256": hashlib.sha256(np.asarray(proxy_indices, dtype=np.int64).tobytes()).hexdigest(),
         "private_indices_sha256": hashlib.sha256(np.asarray(private_indices, dtype=np.int64).tobytes()).hexdigest(),
         "proxy_pool_size": len(proxy), "proxy_profile_size_per_batch": 16,
-        "proxy_batches_per_refresh": args.num_clients,
-        "proxy_source": "SST-2 training split only; disjoint from all client private samples and validation",
+        "proxy_batches_per_refresh": cli.proxy_batches_per_refresh,
+        "proxy_source": f"{cli.dataset.upper()} training split only; disjoint from all client private samples and validation",
+        "effective_allocation_strategy": env.allocation_strategy,
+        "data_subsample_ratio": args.data_subsample_ratio,
         "rounds": args.max_rounds, "budget": args.total_budget, "rank": 8,
         "local_bs": args.local_bs, "local_ep": args.local_ep, "lr": args.lr,
         "memory_model": args.memory_model, "lambda_prime": args.lambda_prime,
+        "scheduler_variant": cli.variant if cli.variant.endswith("-Schedule") else "MCKP",
+        "normalization_scope": "client" if cli.variant == "Local-Norm" else "global",
         "max_client_train_workers": args.max_client_train_workers,
         "pilot": cli.pilot,
     }

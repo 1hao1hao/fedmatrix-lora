@@ -65,35 +65,35 @@
 \end{IEEEkeywords}
 
 \section{引言}
-大型预训练模型日益被适配到训练数据分散于不同机构或设备的任务。联邦学习（FL）使这些参与方（即客户端）无需汇集原始数据，也能共同改进共享模型~\cite{mcmahan2017communication,kairouz2021advances}。然而，更新全部模型权重可能超出单个客户端的内存、计算和通信能力。低秩适配（LoRA）通过冻结预训练主干，并训练附着于选定权重投影的紧凑低秩因子来降低这一负担~\cite{hu2022lora}。因此，联邦 LoRA 减少了可训练参数开销，却留下一个重要的资源分配问题：每个客户端应更新哪些适配器参数？
+大型预训练模型越来越多地利用分散在多个机构或设备上的数据来适配下游任务。联邦学习（FL）使这些参与方（即客户端）无需汇集原始数据，也能共同改进共享模型~\cite{mcmahan2017communication,kairouz2021advances}。然而，更新全部模型权重可能超出单个客户端的内存、计算和通信能力。低秩适配（LoRA）通过冻结预训练主干，并训练附着于选定权重投影的紧凑低秩因子来降低这一负担~\cite{hu2022lora}。因此，联邦 LoRA 减少了可训练参数开销，却留下一个重要的资源分配问题：在自身资源有限的条件下，每个客户端应更新哪些适配器参数？
 
-适应异构客户端的一种常见方式是调整 LoRA 秩，即可训练低秩因子的内部维度。较低的秩减少适配器参数及相关的优化器状态。然而，训练内存还包括反向传播所需的中间激活，其开销不一定随秩成比例下降。Fed-HeLLo 通过依据客户端资源和层重要性异构分配可训练 LoRA 层，处理了这一区别~\cite{zhang2025fedhello}。这使分配决策从“在适配器内分配多少容量”转向“网络中的哪些位置应接收更新”。
+应对客户端异构性的一种自然做法是调整 LoRA 的秩，即可训练低秩因子的内部维度。降低秩可以减少可训练参数的数量及相应的优化器状态。然而，训练的总体显存占用还取决于为反向传播保留的中间激活，其开销不一定随 LoRA 秩的降低而成比例下降。为此，Fed-HeLLo 根据客户端资源和层重要性，为不同客户端分配不同的可训练 LoRA 层~\cite{zhang2025fedhello}。这种方法将分配决策从确定每层的适配容量转向确定应更新哪些层。然而，它仍以层为基本适配单元，因而可能忽略各个权重矩阵在贡献上的细粒度差异。
 
-层级分配是选择性适配的有益一步，但其粒度仍可能限制可训练参数的选择。Transformer 块包含查询（Q）、键（K）和值（V）等不同投影，每个投影都可以接收独立的 LoRA 更新。已有研究表明，不同投影或深度的适配价值不一定相同~\cite{hu2022lora,fm_adalora2023}。当这些投影被绑定为不可拆分的层级选择时，更新其中一个有用投影也会在同组其他投影上消耗预算。矩阵级选择允许跨不同块选取有用投影，从而解除这种绑定。这引出一个自然的问题：在相同的重要性准则和训练预算下，独立矩阵选择能否比完整层分组带来更好的适配效果？
+具体而言，一个 Transformer 块包含查询（Q）、键（K）和值（V）等多个权重投影，每个投影都可以配备独立的 LoRA 适配器。已有研究表明，参数适配的收益可能因投影和网络深度而异~\cite{hu2022lora,fm_adalora2023}。因此，将层内所有投影视为不可拆分的分配单元，可能造成不必要的资源消耗：当某个投影特别有用而使整个层被选中时，即使其他投影的适配收益相对有限，它们也会被一并激活。矩阵级选择允许跨 Transformer 块独立选择各个权重投影，提供了粒度更细的选择方式。由此引出一个基本问题：在相同的重要性准则和训练预算下，独立选择目标矩阵能否比将完整层作为不可拆分的单元进行分配取得更好的适配效果？
 
-为考察这一问题，我们使用相同的客户端本地重要性评分，比较独立矩阵选择与完整层分配。两种方案在 CIFAR100/ViT-base 上都激活 12 个秩为 8 的 Q/K/V 适配器，但前者独立选择投影，后者选择四个完整的 Q/K/V 组。比较涵盖三种数据划分与两个起始检查点，并采用匹配的短期训练运行。如图~\ref{fig:fm-motivation} 所示，矩阵级选择在全部六个“划分--检查点”均值和全部 18 个种子级配对均值中，都带来更大的留出验证损失下降量。这一观察为资源受限适配采用目标矩阵粒度提供了动机。
+为研究这一问题，我们使用相同的客户端本地重要性评分，对独立矩阵选择与完整层分配进行受控比较。具体而言，两种方案均在 CIFAR100 上使用 ViT-Base，激活 $12$ 个秩为 8 的 Q/K/V 适配器。两者仅在分配粒度上有所不同：矩阵级选择独立选取各个投影，而层级分配选取四个完整的 Q/K/V 组。
+我们在三种数据划分和两个起始检查点上，采用匹配的短期训练条件评估两种方案。如图~\ref{fig:fm-motivation} 所示，在全部六种划分与检查点组合的均值以及全部 $18$ 个种子级配对均值上，矩阵级选择均带来更大的留出验证集损失下降量。这些结果为更细粒度的目标选择能够在固定参数预算下提高适配效果提供了实验证据，也启发我们将矩阵级分配作为资源受限联邦微调的一项设计原则。
 
 \begin{figure}[!t]
   \centering
   \includegraphics[width=.95\columnwidth]{figures/fig1_p2_local_only.pdf}
-  \caption{使用客户端本地重要性评分比较矩阵级与完整层分配。正值表示矩阵级选择带来更大的留出验证损失下降量。空心圆点表示每个种子先对五个客户端求平均的结果；实心菱形和误差棒分别表示三个种子的均值与样本标准差。各面板使用不同刻度。}
+  \caption{使用相同的客户端本地重要性评分比较矩阵级与完整层分配。正值表示矩阵级选择带来更大的留出验证损失下降量。空心圆点表示每个种子先对五个客户端求平均的结果；实心菱形和误差棒分别表示三个种子的均值与样本标准差。各面板使用不同刻度。}
   \label{fig:fm-motivation}
 \end{figure}
 
-独立选择还引出另一个问题：特定客户端应该训练哪些矩阵？虽然客户端共享当前全局适配器，但其本地数据可能使它们对同一目标投影具有不同的敏感度。因此，我们利用本地损失的梯度平方计算客户端特定的矩阵重要性评分，以估计候选更新的相对价值。这种轻量评估使用客户端已有的数据，不需要服务器额外持有代理数据集。评分用于指导有限训练预算应分配给哪些目标投影。
+更细粒度的选择提供了更大的灵活性，也带来一个关键问题：每个客户端应更新哪些目标矩阵？尽管所有客户端共享同一个全局适配器，但本地数据分布的差异可能使它们对同一目标投影表现出不同的敏感度。对某个客户端特别有益的矩阵，对另一个客户端的本地目标贡献可能较小。因此，统一的目标选择策略可能无法反映各客户端的适配需求。为此，我们引入基于本地损失梯度平方的客户端特定矩阵重要性评分，估计候选矩阵更新的相对重要性。这种轻量评估仅利用本地已有数据即可完成，无需服务器额外持有代理数据集，从而为训练资源有限时确定目标矩阵的优先级提供了切实可行的依据。
 
-然而，重要性评分本身并不能决定哪些更新可以实际执行。客户端具有不同的内存容量和训练速度，而服务器必须在共享轮次预算和同步截止时间下协调它们的决策。因此，问题耦合了两个决策：根据每个客户端的数据估计矩阵重要性，并将这些评分转化为可跨客户端协调的可行训练配置。
+然而，识别出重要矩阵并不能直接得到可行的训练决策。客户端的显存容量和计算能力各异，限制了它们在一轮通信中能够更新的矩阵数量及组合。同时，服务器需要在共享训练预算和全局同步截止时间的约束下协调客户端配置。这带来两个紧密耦合的挑战：（i）客户端感知的重要性评估，即根据异构的本地数据识别有价值的目标矩阵；（ii）资源感知的配置协调，即在统筹系统预算与时延约束的同时，将本地重要性估计转化为可行的客户端配置。由于各客户端偏好的配置未必能形成系统层面的最佳分配，独立处理这两个问题可能导致次优决策。
 
-为处理这些耦合的决策，我们提出 FedMATRIX-LoRA。每个客户端使用本地小批次计算矩阵重要性评分，进行位置感知校准，并生成满足自身资源限制的候选配置。服务器在共享预算和时延目标下联合选择客户端配置。选中的客户端训练分配给自己的 LoRA 因子；按矩阵聚合将可能来自不同客户端子集的更新合并到全局适配器中。因此，该框架将细粒度、客户端感知的目标选择与资源可行的联邦训练连接起来。
-
-本文贡献包括三点：
+为应对这些挑战，我们提出 FedMATRIX-LoRA，一种将客户端特定的矩阵选择与系统级资源协调相结合的资源感知联邦微调框架。具体而言，每个客户端首先使用本地小批次计算矩阵重要性评分，进行位置感知校准，并生成满足自身资源限制的候选配置。随后，服务器在共享预算和时延目标下联合选择客户端配置。通过协调细粒度目标选择、异构资源分配和选择性聚合，FedMATRIX-LoRA 使各客户端能够在维护同一个联邦模型的同时，适配不同的模型参数子集。
+本文贡献概括如下：
 \begin{itemize}
 \item 我们建立面向资源受限联邦微调的重要性引导目标矩阵选择模型，使 Transformer 块内的投影可以独立选择。参数预算匹配且采用客户端本地评分的研究表明，独立选择目标投影相较于完整层分配具有收益。
 \item 我们提出 FedMATRIX-LoRA，将客户端本地矩阵重要性评分、资源可行配置生成、共享预算协调和按矩阵聚合连接起来。客户端可更新不同目标子集，同时对共同的全局适配器作出贡献。
 \item 我们给出选择性聚合的条件性平稳性分析，并在图像分类、语言理解和对话摘要任务上评估框架。受控评分和消融研究将各机制与完整系统的性能分别考察。
 \end{itemize}
 
-第~\ref{Sec.relatedworks} 节将本文与已有工作比较。第~\ref{sec.model} 节定义系统模型和分配问题。第~\ref{Sec.alg} 节介绍框架及其分析，第~\ref{Sec.evaluation} 节报告评估。第~\ref{Sec.conclusion} 节总结全文。
+本文其余部分安排如下。第~\ref{Sec.relatedworks} 节回顾相关工作。第~\ref{sec.model} 节介绍系统模型并建立问题模型。第~\ref{Sec.alg} 节介绍所提框架及其分析。第~\ref{Sec.evaluation} 节报告实验结果，第~\ref{Sec.conclusion} 节总结全文。
 
 \section{相关工作}\label{Sec.relatedworks}
 \noindent\textbf{参数高效与重要性引导的适配。}
@@ -114,9 +114,9 @@ FedEx-LoRA 处理聚合低秩因子时的不匹配，LoRA-FAIR 则改进聚合�
 \section{系统模型与问题定义}\label{sec.model}
 
 \subsection{系统模型与联邦 LoRA 基础}
-考虑由一台服务器和 $N$ 个客户端组成的异构联邦 LoRA 微调系统。每个客户端 $i$ 拥有私有本地数据集 $\mathcal{D}_i$、设备端训练显存容量 $M_i^{\max}$（在本实现中对应可用的 GPU 显存）、估计通信带宽 $B_i$ 和异构计算资源。为保护数据隐私，所有本地数据集在整个训练过程中均保留于相应客户端，绝不上传到服务器。服务器初始化预训练主干模型 $\Theta^0$，该模型在联邦微调期间保持冻结，并在通信轮次 $k$ 维护全局 LoRA 适配器参数 $\theta^k$。
+我们考虑由一台中央服务器和 $N$ 个客户端组成的异构联邦 LoRA 微调系统。每个客户端 $i$ 维护私有本地数据集 $\mathcal{D}_i$，具有可用训练显存容量 $M_i^{\max}$、估计通信带宽 $B_i$ 和异构计算资源。为保护数据隐私，原始训练数据保存在本地，不传输至服务器。服务器初始化预训练主干模型 $\Theta^0$，在联邦微调期间保持主干冻结，并在第 $k$ 轮维护全局 LoRA 适配器参数 $\theta^k$。
 
-令 $n_i=|\mathcal{D}_i|$ 表示客户端 $i$ 的本地训练样本数。联邦 LoRA 微调旨在最小化以下全局目标：
+令 $n_i=|\mathcal{D}_i|$ 表示客户端 $i$ 的训练样本数。联邦 LoRA 微调的目标是最小化以下全局经验损失：
 \begin{equation}
 F(\theta)=\frac{1}{N}\sum_{i=1}^{N}F_i(\theta),
 \end{equation}
@@ -130,13 +130,13 @@ F_i(\theta)=
 \end{equation}
 而 $\ell(\cdot)$ 表示使用冻结主干 $\Theta^0$ 和可训练 LoRA 参数 $\theta$ 计算的任务损失。
 
-对于目标线性变换 $W_j\in\mathbb{R}^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$，LoRA 将其更新参数化为
+对于目标线性变换 $W_j\in\mathbb{R}^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$，LoRA 将其可训练更新表示为
 \begin{equation}
 \Delta W_j=B_jA_j,
 \end{equation}
 其中 $A_j\in\mathbb{R}^{r\times d_{\mathrm{in}}}$ 和 $B_j\in\mathbb{R}^{d_{\mathrm{out}}\times r}$ 是秩为 $r\ll \min(d_{\mathrm{in}},d_{\mathrm{out}})$ 的低秩矩阵。
 
-我们将可训练适配器子集视为客户端特定的决策。目标矩阵指查询、键或值等预训练投影；选中目标矩阵意味着更新与其关联的 LoRA 因子，而不是更新冻结的预训练矩阵。每个选中适配器的秩固定且相同，因此配置差异来自目标矩阵的选择。
+本文将可训练 LoRA 适配器的选择视为由各客户端分别作出的决策。具体而言，目标矩阵是指查询、键或值等预训练权重投影，激活该矩阵意味着更新其对应的 LoRA 因子，而非原始预训练权重。为单独考察目标选择粒度的作用，我们将所有激活适配器的 LoRA 秩固定为同一数值。因此，不同客户端配置的区别在于选中的目标矩阵，而非各自的适配秩。
 
 \subsection{客户端感知的矩阵级 LoRA 分配}
 本文在目标矩阵粒度上建模联邦 LoRA 分配。令
@@ -159,9 +159,9 @@ F_i(\theta)=
 \right.
 \end{eqnarray}因此，每个激活向量指定客户端 $i$ 在通信轮次 $k$ 中训练的 LoRA 目标矩阵子集。
 
-令 $V_i^k(\mathbf m_i^k)$ 表示客户端 $i$ 的矩阵配置画像效用。它根据当前全局适配器下的本地数据计算，概括了所选更新的估计优先级。我们设 $V_i^k(\mathbf 0)=0$。画像过程见第~\ref{sec:fm-profiling} 节。
+令 $V_i^k(\mathbf m_i^k)$ 表示客户端 $i$ 在第 $k$ 轮的矩阵配置所对应的估计适配效用。该效用利用客户端本地数据和当前全局适配器计算，用于量化所选矩阵更新的预期贡献。我们定义 $V_i^k(\mathbf 0)=0$，对应于不激活任何 LoRA 适配器的配置。估计这一效用的具体画像过程见第~\ref{sec:fm-profiling} 节。
 
-若约束同一个 Transformer 块中的所有候选矩阵共用一个选择指示变量，就得到层组分配。
+传统的层组分配可视为本文矩阵级建模的一个特例。具体而言，只需增加一项约束，要求同一 Transformer 块中的所有目标矩阵共用一个激活指示变量，即可得到层组分配。相比之下，本文允许独立选择块内各个投影，从而更灵活地分配有限的适配资源。
 
 \subsection{资源约束与问题定义}
 LoRA 目标矩阵的激活决策决定每个参与客户端的资源消耗。我们分别建模训练成本、训练显存占用和训练时延。
@@ -230,25 +230,24 @@ T_{\max},
 \forall i:z_i^k=1 .
 \label{eq:joint-latency}
 \end{align}
-目标函数在最小化轮次时延的同时，最大化汇总后的客户端相关适配效用。式~\eqref{eq:joint-budget}--\eqref{eq:joint-latency} 分别施加轮次级矩阵等价预算、参与决策一致性、激活矩阵数量上下界、各客户端训练显存上限以及轮次时延上限。特别地，式~\eqref{eq:participation} 和式~\eqref{eq:bound} 共同保证未参与的客户端不选择矩阵，而参与的客户端选择数量在 \(\ell_i^{\min}\) 到 \(\ell_i^{\max}\) 之间的矩阵。
-
-
-这一问题将客户端层面的可行性与共享轮次预算耦合在一起。我们先在本地构建可行配置，再由服务器协调这些配置来实现求解。
+目标函数在最小化轮次时延的同时，最大化汇总后的客户端相关适配效用。式~\eqref{eq:joint-budget}--\eqref{eq:joint-latency} 分别施加轮次级矩阵等价预算、参与决策一致性、激活矩阵数量上下界、各客户端训练显存上限以及轮次时延上限。特别地，式~\eqref{eq:participation} 和式~\eqref{eq:bound} 共同保证参与决策的一致性：当 $z_i^k=0$ 时，$\mathbf m_i^k$ 的所有元素必须为零；反之，当 $z_i^k=1$ 时，客户端必须激活至少 $\ell_i^{\min}$ 个、至多 $\ell_i^{\max}$ 个目标矩阵。因此，变量 $\tau^k$ 刻画了参与客户端中的最大时延，反映了联邦学习中的同步瓶颈。
 
 \section{FedMATRIX-LoRA 设计}\label{Sec.alg}
 \subsection{框架概述}
-FedMATRIX-LoRA 通过客户端相关评估与资源可行分配实现重要性引导的矩阵选择。图~\ref{fig:overview} 区分了这两个作用。客户端利用本地数据计算矩阵重要性评分，形成可独立选择目标的配置。服务器在轮次预算和时延目标下协调这些配置。随后，客户端更新被分配的因子，各客户端的贡献按矩阵聚合为下一轮共享适配器。以下小节分别说明评分规则、分配过程、训练协议与条件性分析。
+FedMATRIX-LoRA 通过结合客户端特定画像与资源感知分配的框架，实现重要性引导的矩阵选择。如图~\ref{fig:overview} 所示，该框架包括四个主要阶段：客户端矩阵重要性评估、本地可行配置生成、服务器端资源协调，以及按矩阵聚合的联邦训练。
+
+具体而言，每个客户端使用本地数据和当前全局适配器评估候选目标矩阵的重要性。随后，客户端根据所得重要性评分和自身可用资源，构建一组可行的矩阵配置。服务器协调这些候选配置，在满足共享训练预算和全局时延约束的同时最大化总适配效用。最后，选中的客户端对分配给自己的矩阵执行本地 LoRA 更新，服务器针对每个目标矩阵独立聚合返回的更新，得到下一轮全局适配器。以下各小节将详细介绍重要性评估机制、资源感知分配策略、联邦训练过程及所提聚合机制的理论分析。
 
 \begin{figure*}[!t]
   \centering
   \includegraphics[width=.98\textwidth]{figures/fig2_method_overview_repaired.pdf}
-  \caption{FedMATRIX-LoRA 工作流程：客户端相关矩阵画像、本地可行配置生成、预算与时延感知的服务器协调，以及本地训练与按矩阵聚合。}
+  \caption{FedMATRIX-LoRA 框架概览，包括客户端特定的矩阵重要性评估、本地可行配置生成、预算与时延感知的服务器协调，以及选择性本地训练与按矩阵聚合。}
   \label{fig:overview}
 \end{figure*}
 
 \subsection{客户端相关的矩阵重要性评分}\label{sec:fm-profiling}
 \noindent\textbf{本地矩阵重要性。}
-矩阵级分配需要为每个候选投影计算重要性评分。在当前全局适配器下，客户端本地损失的梯度描述该客户端目标对相应 LoRA 参数的敏感度。我们利用这些梯度在选择可训练子集之前对候选矩阵评分。原始评分及其深度校准评分是同一重要性估计的两种形式；配置效用随后结合选中矩阵的评分。
+联邦客户端通常持有异构的非独立同分布数据。尽管它们共享同一个全局适配器，其本地训练目标各不相同，因此对于相同目标矩阵，梯度敏感度和重要性排序也可能不同。共享的重要性排序因而可能忽略客户端特定的适配偏好。为考虑这种异构性，FedMATRIX-LoRA 在选择可训练目标前，直接根据每个客户端的本地损失评估矩阵重要性。得到的梯度评分用于指导矩阵选择，而位置校准和配置效用进一步将这些评分转化为资源感知的分配决策。
 
 \noindent\textbf{单次反向传播的梯度评分。}
 基于梯度和 Fisher 的准则已用于选择可训练参数与 LoRA 层~\cite{fm_fish2021,zhang2025fedhello}。我们使用梯度平方准则，在一次反向传播中评估全部候选目标，而不逐个试训练配置。在第 $k$ 轮刷新时，客户端 $i$ 为候选投影附加 LoRA 模块，加载当前全局适配器 $\theta^k$，并计算本地小批次 $\mathcal B_i^k$ 上的平均损失。令 $\theta_j^k$ 表示与目标矩阵 $j$ 关联的 LoRA 因子，其原始评分为
@@ -485,6 +484,13 @@ SAMSum & 对话摘要 & OPT-1.3B \cite{zhang2022opt} & IID, Len-M, Len-S & 40 & 
   \label{fig:matrix}
 \end{figure*}
 
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.98\textwidth]{figures/fig4_vision_curves.pdf}
+  \caption{CIFAR100 图像分类轨迹。上排：准确率与累计矩阵等价预算；下排：准确率与累计模型估计时间。下方图例适用于两排子图。}
+  \label{fig:vision-curves}
+\end{figure*}
+
 \begin{table}[t]
 \centering
 \caption{系统与训练画像。}
@@ -522,23 +528,25 @@ LoRA 秩／画像 & 8／一个本地小批次 \\
 \subsection{任务性能与资源效率}
 图~\ref{fig:matrix} 比较 14 种评估设置下观察到的最佳任务指标。如图~\ref{fig:matrix} 所示，在覆盖 IID 与异构数据划分的全部 CIFAR100、GLUE 和 SAMSum 设置中，\method{} 始终排名第一。与异构秩和量化基线相比，\method{} 也取得显著更高的峰值性能。例如，在 MNLI IID 中，HETLoRA-style 和 FAH-QLoRA-style 分别达到 $0.796$ 和 $0.808$，而 \method{} 达到 $0.880$。在 CIFAR100 IID 中，三者相应的准确率分别为 $0.806$、$0.810$ 和 $0.900$，展示了完整框架在所报告评估协议下的性能。
 
-图~\ref{fig:budget-curves} 中的预算--质量轨迹，刻画了累计矩阵等价成本增加时获得的性能。结合表~\ref{tab:time-to-quality} 中匹配目标的对比，它们量化了完整框架的资源权衡。
+图~\ref{fig:vision-curves}--\ref{fig:other-glue-curves} 按任务类型展示预算--质量与模型估计时间--质量轨迹。结合表~\ref{tab:time-to-quality} 中匹配目标的对比，它们量化了完整框架的资源权衡。
+
+
 
 \begin{figure*}[!t]
   \centering
-  \includegraphics[width=.92\textwidth]{figures/fig4_budget_curves.pdf}
-  \caption{11 种分类场景的预算--质量轨迹；突出显示 \method{}。}
-  \label{fig:budget-curves}
+  \includegraphics[width=.98\textwidth]{figures/fig5_nli_curves.pdf}
+  \caption{MNLI 与 QNLI 语言推断轨迹。上排：累计矩阵等价预算；下排：累计模型估计时间。各子图纵轴为准确率；下方图例适用于两排子图。}
+  \label{fig:nli-curves}
 \end{figure*}
 
 \begin{figure*}[!t]
   \centering
-  \includegraphics[width=.92\textwidth]{figures/fig5_time_curves.pdf}
-  \caption{全部 11 种分类场景的模型估计时间--质量轨迹，使用与图~\ref{fig:budget-curves} 相同的解析式客户端画像。}
-  \label{fig:time-curves}
+  \includegraphics[width=.98\textwidth]{figures/fig6_other_glue_curves.pdf}
+  \caption{QQP 复述识别与 SST-2 情感分类轨迹。上排：累计矩阵等价预算；下排：累计模型估计时间。各子图纵轴为准确率；下方图例适用于两排子图。}
+  \label{fig:other-glue-curves}
 \end{figure*}
 
-图~\ref{fig:time-curves} 报告在相同解析式客户端资源画像下，以累计模型估计时延为横轴的对应轨迹。表~\ref{tab:time-to-quality} 中的匹配目标结果概括了模型估计时间节省；这些数值不同于端到端实测运行时间。
+图~\ref{fig:vision-curves}--\ref{fig:other-glue-curves} 的下排子图使用与预算曲线相同的解析式客户端资源画像。表~\ref{tab:time-to-quality} 中的匹配目标结果概括了模型估计时间节省；这些数值不同于端到端实测运行时间。
 
 我们还比较达到分类任务峰值准确率所需的资源。表~\ref{tab:time-to-quality} 报告 \method{} 相对于达到相同目标时资源消耗最少的基线，在累计成本和模型估计时间方面的节省（$\Delta\overline C$ 和 $\Delta T$）。在全部 $11$ 种分类场景中，\method{} 使用的资源更少，累计预算和模型估计经过时间的中位节省分别为 $41.3\%$ 与 $42.3\%$，表明它在多种工作负载下持续具有更高的资源效率。
 
@@ -584,11 +592,11 @@ SST-2 / IID & HET-style & .930 & +47.8 & +38.5 \\
 表~\ref{tab:fm-score-reliability} 显示，两种评分在全部六个设置中与实际适配收益均呈正相关。深度校准评分的平均相关系数为 $0.657$--$0.876$，在六个设置中的五个优于原始评分。Dirichlet-$0.1$ 初始化设置中，原始评分表现更好。这些结果支持使用基于梯度的矩阵重要性引导配置选择，而位置校准提供了与设置相关的补充调整。
 
 \subsection{矩阵级适配的消融}\label{sec:fm-ablations}
-我们使用 Dirichlet-$1.0$ 划分下的 SST-2/RoBERTa-base 隔离三个组成部分。Full 与三个变体比较：Server-Proxy 用仅从预留训练样本构建的共享代理评分替代本地评分；Layer-Level 保留本地评分，但绑定同一块中的 Q/K/V 选择；No-Depth 仅移除位置乘子。在每个种子内，所有变体使用相同的私有数据与代理数据划分、秩 8、本地优化器设置、候选客户端协议、资源限制和 80 轮训练长度。实际选中的客户端及目标子集仍是分配结果。三个种子为 2024--2026，每次运行消耗累计 7,200 的矩阵等价预算。该受控研究具有自己的代理预留集，与历史主对比实验分开报告。
+我们在两个 Dirichlet-$1.0$ 受控设置中考察三个组成部分。在累计矩阵等价预算为 7,200 的 SST-2/RoBERTa-base 设置中，将 Full 与两个变体比较：Server-Proxy 使用仅从预留训练样本构建的共享代理评分替代本地评分，No-Depth 移除位置乘子。在预算为 4,800 的 QNLI/RoBERTa-base 设置中，将 Full 与 Layer-Level 比较；后者保留本地评分，但绑定同一块中的 Q/K/V 选择。在每个设置和种子内，变体共享私有数据与代理数据划分、秩 8、本地优化器设置、候选客户端协议、资源限制和 80 轮训练长度。所有结果均使用 2024--2026 三个种子；仅在相同设置内进行比较。
 
 \begin{table}[t]
 \centering
-\caption{累计矩阵等价预算为 7,200 时的 SST-2 组成部分消融。验证准确率以百分比表示，报告三个种子的均值 $\pm$ 样本标准差。最佳值为每次运行中的峰值。粗体表示各指标列的最大均值。}
+\caption{两个受控设置下的组成部分消融。验证准确率（\%）报告三个种子的均值 $\pm$ 样本标准差；最佳值为每次运行中的峰值。粗体表示每个设置和指标中的最大均值。}
 \label{tab:fm-ablations}
 \small
 \setlength{\tabcolsep}{4pt}
@@ -596,67 +604,46 @@ SST-2 / IID & HET-style & .930 & +47.8 & +38.5 \\
 \toprule
 变体 & 最终准确率 & 最佳准确率 \\
 \midrule
-Full & $\mathbf{90.60}\pm0.72$ & $90.87\pm0.50$ \\
+\multicolumn{3}{@{}l}{\textit{SST-2 / Dirichlet 1.0 / 预算 7,200}} \\
+Full & $\mathbf{90.60}\pm0.72$ & $\mathbf{90.87}\pm0.50$ \\
 Server-Proxy & $90.47\pm0.81$ & $90.80\pm0.87$ \\
-Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$ \\
-No-Depth & $90.47\pm0.61$ & $\mathbf{90.93}\pm0.42$ \\
+No-Depth & $90.40\pm0.53$ & $90.67\pm0.64$ \\
+\addlinespace[2pt]
+\multicolumn{3}{@{}l}{\textit{QNLI / Dirichlet 1.0 / 预算 4,800}} \\
+Full & $\mathbf{76.07}\pm0.92$ & $\mathbf{76.87}\pm0.70$ \\
+Layer-Level & $63.47\pm0.81$ & $65.80\pm0.72$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-表~\ref{tab:fm-ablations} 汇总相同累计预算 7,200 下三个种子的消融结果。Full 的平均最终准确率最高（90.60\%），分别比 Server-Proxy、Layer-Level 和 No-Depth 高 0.13、0.53 和 0.13 个百分点。用完整层分配替代独立矩阵选择时，平均最终准确率下降最多，这与图~\ref{fig:fm-motivation} 的粒度研究一致。No-Depth 的平均最佳准确率最高（90.93\%）。这些对比分别体现了选择粒度、评分来源和位置校准的作用。
+表~\ref{tab:fm-ablations} 报告了每个设置在匹配预算下的三种子结果。在 QNLI 上，与 Full 相比，将 Q/K/V 绑定为完整层使平均最终和最佳准确率分别降低 12.60 和 11.07 个百分点；三个种子的配对最终准确率差值均为正。这与图~\ref{fig:fm-motivation} 中的固定预算粒度研究相互补充。在 SST-2 上，Full 的平均最终准确率分别比 Server-Proxy 和修正后的 No-Depth 高 0.13 和 0.20 个百分点。QNLI 与 SST-2 的数值不作跨设置比较。
+
+我们另将服务端 MCKP 替换为从相同客户端可行配置菜单中随机选择，以考察调度作用。表~\ref{tab:fm-scheduling} 报告了全部三个 Dirichlet-$1.0$ 任务。在实际消耗预算几乎相同的条件下，MCKP 将模型估计的累计时间降低了 60.6--63.1\%，且各任务的平均最终准确率更高。随机调度在 QNLI 和 SST-2 上的最佳准确率更高；这里的调度收益主要体现在模型估计的时间--性能权衡上。
+
+\begin{table}[t]
+\centering
+\caption{调度消融（三种子均值）。Full 使用 MCKP；Random 从相同可行菜单中随机选择。时间为以秒计的模型估计累计时间；成本为累计矩阵等价成本。这组运行与表~\ref{tab:fm-ablations} 属于独立的配对实验。}
+\label{tab:fm-scheduling}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+任务 & 调度 & 最终 (\%) & 最佳 (\%) & 时间 & 成本 \\
+\midrule
+QNLI & Full & 76.87 & 76.87 & 1199 & 4799 \\
+ & Random & 76.13 & 78.73 & 3246 & 4799 \\
+SST-2 & Full & 90.47 & 90.80 & 1381 & 7200 \\
+ & Random & 90.40 & 91.13 & 3659 & 7200 \\
+QQP & Full & 79.13 & 79.13 & 1517 & 9500 \\
+ & Random & 77.87 & 78.80 & 3854 & 9389 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \FloatBarrier
 \section{结论}\label{Sec.conclusion}
 FedMATRIX-LoRA 在异构客户端资源条件下，将单独的 LoRA 目标投影视为可选适配单元。一项使用客户端本地重要性评分的受控研究表明，在评估的数据划分和检查点设置中，独立矩阵选择比完整层绑定带来更大的短期适配收益。框架利用本地数据评估优先级，构建可行配置，并在按矩阵聚合前于共享预算下协调其执行。条件性分析将由此产生的选择性更新与有效更新偏差及矩阵覆盖联系起来。主基准实验与受控消融评估这一设计的互补方面：完整框架的性能和资源权衡，以及评分与分配机制的作用。这些结果共同说明，重要性引导的目标选择是资源受限联邦适配中值得采用的一个维度。
 
-\appendices
-\section{按矩阵聚合的证明}
-\label{app:fm-convergence}
-\begin{proof}[定理~\ref{thm:fm-stationarity} 的证明]
-以 $\mathcal H_k$ 为条件，令 $a=P^k\nabla F(\theta^k)$，且
-$\bar v=\mathbb E[v^k\mid\mathcal H_k]=a+b^k$。
-由于更新仅作用于 $P^k$ 所选的参数块，光滑性给出
-\begin{align}
- \mathbb E[F(\theta^{k+1})\mid\mathcal H_k]
- \le{}&F(\theta^k)-\gamma\langle a,\bar v\rangle\\
- &+\frac{\beta\gamma^2}{2}
- \left(\|\bar v\|^2+\mathbb E[\|\xi^k\|^2\mid\mathcal H_k]\right).\nonumber
-\end{align}
-利用 $2\langle a,\bar v\rangle=\|a\|^2+\|\bar v\|^2-\|b^k\|^2$，并由
-$\gamma\le1/\beta$ 舍去非正项
-$-\gamma(1-\beta\gamma)\|\bar v\|^2/2$。取全期望可得
-\begin{align}
- \mathbb E F(\theta^{k+1})\le{}&\mathbb E F(\theta^k)
- -\frac\gamma2\mathbb E\|P^k\nabla F(\theta^k)\|^2\\
- &+\frac\gamma2B_{\mathrm{upd}}^2
- +\frac{\beta\gamma^2}{2}S_{\mathrm{upd}}^2.\nonumber
-\end{align}
-对 $k$ 求和后，损失项望远镜相消。由 $F$ 的下界得到
-\begin{equation}
- \frac1K\sum_k\mathbb E\|P^k\nabla F(\theta^k)\|^2
- \le\frac{2D_0}{\gamma K}+B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2.
-\end{equation}
-再应用覆盖条件，并除以 $\alpha_{\mathrm{cov}}$。
-\end{proof}
-
-\begin{proof}[引理~\ref{lem:fm-selection-bias} 的证明]
-令 $d_i=g_{i,j}-g_j$，$w_i=\mathbf1\{i\in\mathcal U_j\}/n_j$。
-由于 $\sum_i d_i=0$，选择偏差等于 $\sum_i(w_i-1/N)d_i$。
-Cauchy--Schwarz 不等式给出
-\begin{align}
- \left\|\sum_i(w_i-1/N)d_i\right\|^2
- &\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
- &=(1/n_j-1/N)N\zeta_j^2,
-\end{align}
-即所需界。对于完整的有效偏差，令其余本地更新差异为 $r=b-s$；当没有客户端更新某参数块时，令相应的选择偏差块为零。于是 $\|b\|^2\le2\|s\|^2+2\|r\|^2$。后一项包含本地漂移、优化器效应和任何本地模型不匹配；仅凭选择偏差引理无法约束它。
-\end{proof}
-
-
-\section{本地评分粒度实验完整结果}
-\label{app:fm-p2-details}
-表~\ref{tab:fm-p2-complete} 给出图~\ref{fig:fm-motivation} 对应的完整数值结果。每个数值表示采用相同客户端本地评分时，矩阵级选择相比整层分配额外取得的留出验证损失下降量。差值先在每个种子内对五个客户端求平均，再以三个种子的均值 $\pm$ 样本标准差汇总。六个设置的均值差值均为正。
-\input{generated/fm_p2_complete_table_zh.tex}
 
 \FloatBarrier
 \begin{thebibliography}{99}
@@ -881,5 +868,54 @@ Z. Zhang, R. Hu, P. Liu, and J. Xu,
 ``Fed-pilot: Optimizing LoRA allocation for efficient federated fine-tuning with heterogeneous clients,''
 \emph{arXiv preprint arXiv:2410.10200}, version 2, 2025.
 \end{thebibliography}
+
+\newpage
+\appendices
+\section{按矩阵聚合的证明}
+\label{app:fm-convergence}
+\begin{proof}[定理~\ref{thm:fm-stationarity} 的证明]
+以 $\mathcal H_k$ 为条件，令 $a=P^k\nabla F(\theta^k)$，且
+$\bar v=\mathbb E[v^k\mid\mathcal H_k]=a+b^k$。
+由于更新仅作用于 $P^k$ 所选的参数块，光滑性给出
+\begin{align}
+ \mathbb E[F(\theta^{k+1})\mid\mathcal H_k]
+ \le{}&F(\theta^k)-\gamma\langle a,\bar v\rangle\\
+ &+\frac{\beta\gamma^2}{2}
+ \left(\|\bar v\|^2+\mathbb E[\|\xi^k\|^2\mid\mathcal H_k]\right).\nonumber
+\end{align}
+利用 $2\langle a,\bar v\rangle=\|a\|^2+\|\bar v\|^2-\|b^k\|^2$，并由
+$\gamma\le1/\beta$ 舍去非正项
+$-\gamma(1-\beta\gamma)\|\bar v\|^2/2$。取全期望可得
+\begin{align}
+ \mathbb E F(\theta^{k+1})\le{}&\mathbb E F(\theta^k)
+ -\frac\gamma2\mathbb E\|P^k\nabla F(\theta^k)\|^2\\
+ &+\frac\gamma2B_{\mathrm{upd}}^2
+ +\frac{\beta\gamma^2}{2}S_{\mathrm{upd}}^2.\nonumber
+\end{align}
+对 $k$ 求和后，损失项望远镜相消。由 $F$ 的下界得到
+\begin{equation}
+ \frac1K\sum_k\mathbb E\|P^k\nabla F(\theta^k)\|^2
+ \le\frac{2D_0}{\gamma K}+B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2.
+\end{equation}
+再应用覆盖条件，并除以 $\alpha_{\mathrm{cov}}$。
+\end{proof}
+
+\begin{proof}[引理~\ref{lem:fm-selection-bias} 的证明]
+令 $d_i=g_{i,j}-g_j$，$w_i=\mathbf1\{i\in\mathcal U_j\}/n_j$。
+由于 $\sum_i d_i=0$，选择偏差等于 $\sum_i(w_i-1/N)d_i$。
+Cauchy--Schwarz 不等式给出
+\begin{align}
+ \left\|\sum_i(w_i-1/N)d_i\right\|^2
+ &\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
+ &=(1/n_j-1/N)N\zeta_j^2,
+\end{align}
+即所需界。对于完整的有效偏差，令其余本地更新差异为 $r=b-s$；当没有客户端更新某参数块时，令相应的选择偏差块为零。于是 $\|b\|^2\le2\|s\|^2+2\|r\|^2$。后一项包含本地漂移、优化器效应和任何本地模型不匹配；仅凭选择偏差引理无法约束它。
+\end{proof}
+
+
+\section{本地评分粒度实验完整结果}
+\label{app:fm-p2-details}
+表~\ref{tab:fm-p2-complete} 给出图~\ref{fig:fm-motivation} 对应的完整数值结果。每个数值表示采用相同客户端本地评分时，矩阵级选择相比整层分配额外取得的留出验证损失下降量。差值先在每个种子内对五个客户端求平均，再以三个种子的均值 $\pm$ 样本标准差汇总。六个设置的均值差值均为正。
+\input{generated/fm_p2_complete_table_zh.tex}
 
 \end{document}

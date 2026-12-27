@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 from collections import defaultdict
@@ -46,14 +47,26 @@ def average_std(values):
 
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--matrix-count", type=int, choices=(3, 6, 9, 12, 15), default=12)
+    parser.add_argument("--train-steps", type=int, choices=(20, 50), default=20)
+    a = parser.parse_args()
+    if a.train_steps == 50:
+        source_root = ROOT / "paper_assets/02_experiments/matrix_granularity_step50_20261115" / f"m{a.matrix_count}"
+        out = ROOT / "paper_assets/05_figures/experiment_p2_step50_20261115" / f"m{a.matrix_count}"
+    else:
+        source_root = (SOURCE if a.matrix_count == 12 else
+                       ROOT / "paper_assets/02_experiments/matrix_granularity_budgetscan_20261103" / f"m{a.matrix_count}")
+        out = (OUT if a.matrix_count == 12 else
+               ROOT / "paper_assets/05_figures/experiment_p2_budgetscan_20261103" / f"m{a.matrix_count}")
+    out.mkdir(parents=True, exist_ok=True)
     mask_rows = []
     all_results = []
     ledger = []
     score_rows = []
     for seed in SEEDS:
         for distribution in DISTRIBUTIONS:
-            folder = SOURCE / f"p2_cifar100_{distribution.replace(':', '_')}_seed{seed}"
+            folder = source_root / f"p2_cifar100_{distribution.replace(':', '_')}_seed{seed}"
             mask_file = folder / "masks.csv"
             if not mask_file.exists():
                 raise RuntimeError(f"Missing pre-generated P2 masks: {mask_file}")
@@ -107,14 +120,14 @@ def main():
                            "distribution": distribution})
     if len(mask_rows) != 360 or len(all_results) != 360:
         raise RuntimeError("P2 must retain all 360 masks and method records")
-    write_csv(OUT / "run_ledger.csv", ledger)
-    write_csv(OUT / "all_masks.csv", mask_rows)
-    write_csv(OUT / "all_results.csv", all_results)
+    write_csv(out / "run_ledger.csv", ledger)
+    write_csv(out / "all_masks.csv", mask_rows)
+    write_csv(out / "all_results.csv", all_results)
     if len(score_rows) != 6480:
         raise RuntimeError("Expected 6480 per-matrix score records")
-    write_csv(OUT / "score_inputs.csv", score_rows)
+    write_csv(out / "score_inputs.csv", score_rows)
     infeasible = [r for r in all_results if r["status"] != "feasible"]
-    write_csv(OUT / "infeasible_cells.csv", infeasible, fieldnames=list(all_results[0]))
+    write_csv(out / "infeasible_cells.csv", infeasible, fieldnames=list(all_results[0]))
     paired = []
     for seed in SEEDS:
         for distribution in DISTRIBUTIONS:
@@ -140,7 +153,7 @@ def main():
                                        "layer_gain": layer.get("val_loss_reduction", ""),
                                        "matrix_minus_layer": (float(matrix["val_loss_reduction"]) -
                                                               float(layer["val_loss_reduction"])) if good else ""})
-    write_csv(OUT / "paired_client_differences.csv", paired)
+    write_csv(out / "paired_client_differences.csv", paired)
     seed_rows = []
     summary = []
     for distribution in DISTRIBUTIONS:
@@ -165,8 +178,8 @@ def main():
                                 "status": "complete" if complete else "incomplete_due_to_infeasible",
                                 "mean_matrix_minus_layer": mean if complete else "",
                                 "std_across_seeds": std if complete else ""})
-    write_csv(OUT / "paired_seed_differences.csv", seed_rows)
-    write_csv(OUT / "paired_summary.csv", summary)
+    write_csv(out / "paired_seed_differences.csv", seed_rows)
+    write_csv(out / "paired_summary.csv", summary)
     fig, axes = plt.subplots(1, 3, figsize=(11.2, 3.8), constrained_layout=True)
     names = {"iid": "IID", "dirichlet:1.0": "Dirichlet 1.0", "dirichlet:0.1": "Dirichlet 0.1"}
     for ax, distribution in zip(axes, DISTRIBUTIONS):
@@ -190,30 +203,32 @@ def main():
         ax.set_ylabel("Matrix - Layer loss reduction")
         ax.grid(axis="y", alpha=0.22)
     axes[0].legend(frameon=False, loc="upper left")
-    fig.suptitle("P2: paired 20-step validation gain (independent y-scales)")
-    fig.savefig(OUT / "experiment_P2.pdf")
-    fig.savefig(OUT / "experiment_P2.png", dpi=220)
+    fig.suptitle(f"P2: {a.matrix_count}-matrix paired {a.train_steps}-step validation gain (independent y-scales)")
+    fig.savefig(out / "experiment_P2.pdf")
+    fig.savefig(out / "experiment_P2.png", dpi=220)
     plt.close(fig)
     reused = sum(r.get("result_source") == "reused_original_p_nonfirst" for r in all_results)
     unique_new = {tuple((r["run_id"], r["checkpoint"], r["client_id"], r["mask"]))
                   for r in all_results if r.get("result_source") == "p2_repaired_rng_or_new_layer"}
-    lines = ["# P2 固定协议结果", "", f"共保留 {len(all_results)} 条方法记录；不可行记录 {len(infeasible)} 条。",
+    lines = [f"# P2 固定协议结果：{a.matrix_count} 个矩阵", "", f"共保留 {len(all_results)} 条方法记录；不可行记录 {len(infeasible)} 条。",
              f"复用原 P 非首配置的方法记录 {reused} 条；本次新训练去重后 {len(unique_new)} 个配置。", "",
-             "正值表示矩阵级选择的 20 步验证损失下降大于完整层绑定；误差为先在每个种子内跨 5 客户端求均值、再跨 3 种子计算的样本标准差。", "",
+             f"正值表示矩阵级选择的 {a.train_steps} 步验证损失下降大于完整层绑定；误差为先在每个种子内跨 5 客户端求均值、再跨 3 种子计算的样本标准差。", "",
              "| 划分 | 检查点 | 来源 | Matrix-Layer 均值±标准差 |", "|---|---|---|---:|"]
     for r in summary:
         value = (f"{r['mean_matrix_minus_layer']:+.5f} ± {r['std_across_seeds']:.5f}"
                  if r["status"] == "complete" else "不可行，见 infeasible_cells.csv")
         lines.append(f"| {r['distribution']} | {r['checkpoint']} | {r['source']} | {value} |")
-    positive_seed_rows = sum(float(r["mean_matrix_minus_layer"]) > 0 for r in seed_rows)
-    positive_client_rows = sum(float(r["matrix_minus_layer"]) > 0 for r in paired)
+    positive_seed_rows = sum(float(r["mean_matrix_minus_layer"]) > 0 for r in seed_rows
+                             if r["mean_matrix_minus_layer"] != "")
+    positive_client_rows = sum(float(r["matrix_minus_layer"]) > 0 for r in paired
+                               if r["matrix_minus_layer"] != "")
     lines += ["", f"逐种子配对均值：{positive_seed_rows}/{len(seed_rows)} 为正；"
               f"逐客户端配对：{positive_client_rows}/{len(paired)} 为正。"
               "负值也完整保存在 paired_seed_differences.csv 和 paired_client_differences.csv。",
               "图中各划分采用独立纵轴刻度，以便同时看清 IID 与 Dirichlet 0.1 的差值。"]
-    lines += ["", "本实验保持 rank=8、12 个矩阵、相同评分来源/深度校准/归一化、原 P 的训练及验证划分；没有调参或删选负结果。",
+    lines += ["", f"本实验保持 rank=8、{a.matrix_count} 个矩阵、相同评分来源/深度校准/归一化、原 P 的训练及验证划分；没有调参或删选负结果。",
               "跨划分比较不能单独归因于数据异构性，因为原 P 深度系数也随划分变化。"]
-    (OUT / "summary_zh.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (out / "summary_zh.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("P2 ANALYZED", len(all_results), "method records", len(infeasible), "infeasible")
 
 

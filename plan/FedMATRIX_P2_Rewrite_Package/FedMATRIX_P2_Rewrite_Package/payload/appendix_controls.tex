@@ -1,0 +1,9 @@
+\section{Complete Controlled-Study Results}
+\label{app:fm-p2-details}
+Table~\ref{tab:fm-p2-complete} lists every partition--checkpoint--source condition from the matched-budget granularity study. Each entry first averages the paired differences across five clients within a seed and then reports their three-seed mean and sample standard deviation. Initialization and the 100-step warm-up checkpoint are distinguished explicitly. These are loss differences, not Accuracy percentage points.
+\input{generated/fm_p2_complete_table.tex}
+
+\section{Scoring-Source Control}
+\label{app:fm-source-control}
+The original scoring-source comparison is summarized separately from the granularity motivation. Local evaluates each client's data; Local-Mean averages the five raw client-score vectors; Proxy averages five disjoint server-proxy batches. Local uses 16 examples per client, and Proxy uses 80 in total. The same calibration, fixed matrix count, training length, and held-out evaluation protocol are used. Table~\ref{tab:fm-source-control} reports paired Local-minus-comparator loss-reduction differences after the same random-state correction used for the scoring study. Positive and negative differences are retained. The main motivation is based on matrix--layer comparisons within each source; this table characterizes the complementary comparison between sources.
+\input{generated/fm_p_corrected_table.tex}

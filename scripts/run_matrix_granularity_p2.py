@@ -32,6 +32,8 @@ from models.lora_utils import infer_lora_candidate_metadata  # noqa: E402
 
 P_ROOT = ROOT / "paper_assets/02_experiments/matrix_score_20261025/full"
 OUT_ROOT = ROOT / "paper_assets/02_experiments/matrix_granularity_p2_20261027"
+BUDGET_SCAN_ROOT = ROOT / "paper_assets/02_experiments/matrix_granularity_budgetscan_20261103"
+STEP50_ROOT = ROOT / "paper_assets/02_experiments/matrix_granularity_step50_20261115"
 METHODS = ("Local-Matrix", "Local-Layer", "Proxy-Matrix", "Proxy-Layer")
 MEMORY_LEVELS = (40.0, 25.0, 15.0, 40.0, 25.0)
 TRAIN_STEPS = 20
@@ -44,11 +46,17 @@ def args():
     parser.add_argument("--seed", required=True, type=int, choices=(2024, 2025, 2026))
     parser.add_argument("--client", type=int, choices=range(5), default=0)
     parser.add_argument("--checkpoint", choices=("early", "middle"), default="early")
+    parser.add_argument("--matrix-count", type=int, choices=(3, 6, 9, 12, 15), default=12)
+    parser.add_argument("--train-steps", type=int, choices=(20, 50), default=20)
     return parser.parse_args()
 
 
 def folder_for(a):
-    return OUT_ROOT / f"p2_cifar100_{a.distribution.replace(':', '_')}_seed{a.seed}"
+    if a.train_steps == 50:
+        base = STEP50_ROOT / f"m{a.matrix_count}"
+    else:
+        base = OUT_ROOT if a.matrix_count == 12 else BUDGET_SCAN_ROOT / f"m{a.matrix_count}"
+    return base / f"p2_cifar100_{a.distribution.replace(':', '_')}_seed{a.seed}"
 
 
 def p_folder_for(a):
@@ -94,13 +102,13 @@ def candidate_groups(targets):
     return {block: [index for index, _ in entries] for block, entries in groups.items()}
 
 
-def best_matrix(scores, client):
+def best_matrix(scores, client, count):
     # For fixed count, this model's memory depends on the earliest selected
     # position; the suffix with the largest remaining scores is optimal there.
     candidates = []
-    for earliest in range(36 - 12 + 1):
-        suffix = sorted(range(earliest + 1, 36), key=lambda j: (-scores[j], j))[:11]
-        if len(suffix) != 11:
+    for earliest in range(36 - count + 1):
+        suffix = sorted(range(earliest + 1, 36), key=lambda j: (-scores[j], j))[:count - 1]
+        if len(suffix) != count - 1:
             continue
         mask = tuple(sorted((earliest, *suffix)))
         allowed, memory, latency = feasible(mask, client)
@@ -111,9 +119,9 @@ def best_matrix(scores, client):
     return min(candidates, key=lambda item: (-item[0], item[1]))
 
 
-def best_layer(scores, client, groups):
+def best_layer(scores, client, groups, count):
     candidates = []
-    for blocks in itertools.combinations(sorted(groups), 4):
+    for blocks in itertools.combinations(sorted(groups), count // 3):
         mask = tuple(sorted(j for block in blocks for j in groups[block]))
         allowed, memory, latency = feasible(mask, client)
         if allowed:
@@ -157,8 +165,8 @@ def prepare(a):
                 calibrated = raw * factor
                 divisor = max(float(calibrated.max()), 1e-12)
                 normalized = calibrated / divisor
-                for granularity, selector in (("Matrix", lambda: best_matrix(normalized, client)),
-                                              ("Layer", lambda: best_layer(normalized, client, groups))):
+                for granularity, selector in (("Matrix", lambda: best_matrix(normalized, client, a.matrix_count)),
+                                              ("Layer", lambda: best_layer(normalized, client, groups, a.matrix_count))):
                     chosen = selector()
                     method = f"{source_name}-{granularity}"
                     mask = chosen[1] if chosen else ()
@@ -185,8 +193,8 @@ def prepare(a):
         "distribution": a.distribution, "metric": "validation_loss_reduction",
         "config_path": "scripts/run_matrix_granularity_p2.py",
         "raw_result_path": str((dest / "masks.csv").relative_to(ROOT)),
-        "original_p_root": str(source.relative_to(ROOT)), "rank": 8, "matrix_count": 12,
-        "train_steps": TRAIN_STEPS, "optimizer": "AdamW", "learning_rate": 1e-3,
+        "original_p_root": str(source.relative_to(ROOT)), "rank": 8, "matrix_count": a.matrix_count,
+        "train_steps": a.train_steps, "optimizer": "AdamW", "learning_rate": 1e-3,
         "model_construction": "full_adapters_forward_unselected_frozen_classifier_trainable",
         "same_source_score_rule": "raw * original_P_depth_factor / max(raw * factor)",
     }, indent=2), encoding="utf-8")
@@ -222,8 +230,8 @@ def train_one(model, targets, mask, split, group, a, client_id, device):
             parameter.requires_grad_(any(f".{module}." in name for module in chosen))
     trainable_lora = [name for name, parameter in candidate.named_parameters()
                       if "lora_" in name and parameter.requires_grad]
-    if len(trainable_lora) != 24:
-        raise RuntimeError(f"Expected 24 LoRA tensors, got {len(trainable_lora)}")
+    if len(trainable_lora) != 2 * a.matrix_count:
+        raise RuntimeError(f"Expected {2 * a.matrix_count} LoRA tensors, got {len(trainable_lora)}")
     # Match the non-first P configurations: their seeded validation iterator
     # advances the RNG before training. Restore that post-validation state for
     # every P2 mask, including the repaired first configuration.
@@ -238,7 +246,7 @@ def train_one(model, targets, mask, split, group, a, client_id, device):
     candidate.train()
     iterator = iter(factory())
     start = time.perf_counter()
-    for _ in range(TRAIN_STEPS):
+    for _ in range(a.train_steps):
         try:
             batch = next(iterator)
         except StopIteration:
@@ -291,8 +299,9 @@ def train(a):
             continue
         matrix_row = next((r for r in masks if r["method"].endswith("Matrix")
                            and tuple(json.loads(r["mask"])) == mask), None)
-        old = old_p_row(a, a.checkpoint, a.client, matrix_row["method"], mask,
-                        matrix_row) if matrix_row else None
+        old = (old_p_row(a, a.checkpoint, a.client, matrix_row["method"], mask,
+                         matrix_row) if matrix_row and a.matrix_count == 12
+                         and a.train_steps == TRAIN_STEPS else None)
         if old and int(old[0]["config_id"]) > 0:
             old_row, old_path = old
             outcomes[mask] = {"val_loss_before": float(old_row["val_loss_before"]),
@@ -314,7 +323,7 @@ def train(a):
         mask = tuple(json.loads(row["mask"]))
         result = outcomes.get(mask, {})
         result_rows.append({**row, "raw_result_path": str(result_file.relative_to(ROOT)),
-                            **result, "train_steps": TRAIN_STEPS if result else "",
+                            **result, "train_steps": a.train_steps if result else "",
                             "paired_training_seed": a.seed + a.client * 1000 + 400 if result else ""})
     write_csv_atomic(result_file, result_rows)
     print("SAVED", result_file, "unique_trained_or_reused", len(outcomes),

@@ -1,0 +1,8 @@
+FedMATRIX-LoRA implements importance-guided matrix selection through client-conditioned assessment and resource-feasible allocation. Figure~\ref{fig:overview} separates these roles. Clients profile the current adapter on local data and form configurations of independently selectable targets. The server coordinates the configurations under the round budget and latency objective. Clients then update the assigned factors, and their contributions are aggregated matrix-wise into the next shared adapter. The following subsections specify the scoring rule, allocation procedure, training protocol, and conditional analysis.
+
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.98\textwidth]{figures/fig2_method_overview_p2.pdf}
+  \caption{FedMATRIX-LoRA workflow. Local gradient profiles inform independent target-projection choices. Client-side configuration generation applies memory and latency constraints, and server coordination selects configurations under the shared round budget. Clients update the assigned LoRA factors; matrix-wise aggregation produces the next global adapter. The Q/K/V subsets are schematic, not experimental selections.}
+  \label{fig:overview}
+\end{figure*}

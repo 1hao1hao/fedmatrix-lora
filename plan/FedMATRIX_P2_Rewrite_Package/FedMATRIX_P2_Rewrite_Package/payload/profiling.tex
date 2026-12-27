@@ -1,0 +1,37 @@
+\noindent\textbf{Client-conditioned assessment.}
+The motivating study isolates the value of allowing individual projections to be selected. To use that flexibility during federated training, the allocation procedure needs a priority score for each candidate target. At a common global adapter, a client's loss gradient reflects parameter sensitivity under its own examples. Local assessment therefore supplies priorities associated with that client's objective without requiring a server-held profiling dataset. The configuration generator combines these priorities with resource constraints rather than treating an isolated ranking as the final training decision.
+
+\noindent\textbf{A single-pass gradient score.}
+Gradient- and Fisher-based criteria have been used to select trainable parameters and LoRA layers~\cite{fm_fish2021,zhang2025fedhello}. We use a gradient-squared criterion that evaluates all candidate targets in one backward pass, rather than trial-training individual configurations. During a refresh at round $k$, client $i$ attaches LoRA modules to the candidate projections, loads the current global adapter $\theta^k$, and evaluates the average loss on a local mini-batch $\mathcal B_i^k$. Let $\theta_j^k$ denote the LoRA factors associated with target matrix $j$. Its raw score is
+\begin{equation}
+ g_{i,j}^k=\sum_{p\in\theta_j^k}
+ \left(\nabla_p\mathcal L_i(\theta^k;\mathcal B_i^k)\right)^2.
+ \label{eq:fim}
+\end{equation}
+The score aggregates the magnitude of the batch-loss gradient over the adapter's trainable coordinates. Squaring makes coordinate contributions nonnegative; summation yields a block-level sensitivity measure rather than a mean per parameter. For a fixed parameterization, the gradient norm measures the largest first-order sensitivity to a unit-norm perturbation of that block. This motivates using its square as an update-priority signal. The calculation uses the gradient of a batch-averaged loss, so the score is a Fisher-inspired proxy rather than exact Fisher information. Its empirical relation to short-term training gains is evaluated in Section~\ref{sec:fm-score-study}.
+
+Both the local examples and the current adapter enter the score. Clients can therefore assign different priorities to a common target, and refreshes allow those priorities to evolve with the global model. Each profiling pass evaluates the candidate set, including targets not updated by that client in the preceding round. The next allocation is consequently informed by more than the client's previously active subset. The single-pass design supplies this information without a separate optimization run for every candidate configuration.
+
+\noindent\textbf{Shared positional calibration.}
+The raw scores are supplemented by a structural preference over candidate positions. Prior partial-LoRA work reports favorable performance--resource trade-offs for deeper adaptation in its studied settings~\cite{liu2025legend}. We implement a multiplicative factor:
+\begin{equation}
+ \widetilde g_{i,j}^k=g_{i,j}^k(1+d_j)^{\rho},
+ \label{eq:depth}
+\end{equation}
+where $d_j=(j-1)/(L-1)$ is the normalized position in the ordered candidate set. The evaluated schedule is $\rho=1+1.5\mathbb I_{\mathrm{pair}}+\eta$, where $\mathbb I_{\mathrm{pair}}$ indicates a sentence-pair task and $\eta=0,1,2$ corresponds to IID, ordinary non-IID, and severe non-IID settings. The schedule is fixed by the configuration, while the client-dependent component remains $g_{i,j}^k$.
+
+The common multiplier can change a client's ranking but does not replace its data-dependent evidence or enforce a common mask. It is an auxiliary preference, distinct from the decision to permit individual target selection. The controlled granularity study holds it fixed within every matrix--layer pair. Section~\ref{sec:fm-ablations} separately evaluates the end-to-end effect of removing it.
+
+\noindent\textbf{Configuration utility and refresh.}
+Server coordination compares configurations proposed by different clients. The calibrated scores therefore use a common normalization scale:
+\begin{equation}
+ G_{\max}^k=\max_{\substack{h\in S_k\\1\le j\le L}}\widetilde g_{h,j}^k,
+ \qquad v_{i,j}^k=
+ \frac{\widetilde g_{i,j}^k}{\max\{G_{\max}^k,\delta\}}\in[0,1],
+ \label{eq:normalization}
+\end{equation}
+where $\delta>0$ prevents division by zero. A common divisor retains relative calibrated magnitudes across clients and matrices and sets the utility scale in the server's utility--latency objective. The assignment utility is
+$V_i^k(\mathbf m_i^k)=\sum_{j=1}^{L}m_{i,j}^kv_{i,j}^k$.
+This additive score supplies a tractable selection objective; it does not require the full training loss to decompose into independent matrix losses. Local evidence, the positional preference, and the common scale have separate roles in constructing that objective.
+
+Profiles are cached between designated refresh rounds and recomputed when missing or due for refresh. Reuse avoids an additional backward pass at every allocation decision; refreshing reconnects the scores to the current adapter. Raw examples and profiling gradients remain local, while coordination uses matrix scores and configuration summaries. Section~\ref{sec:fm-score-study} evaluates the ranking information supplied by the score, and Section~\ref{sec:fm-ablations} distinguishes scoring-source, granularity, and calibration effects within the complete training pipeline.

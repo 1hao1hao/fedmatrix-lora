@@ -2,11 +2,11 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TEX="${1:-paper_assets/04_manuscript/full_paper/full_paper_6_17.tex}"
-OUT="${2:-paper_assets/04_manuscript/full_paper/build}"
+TEX="${1:-paper_assets/04_manuscript/main.tex}"
+OUT="${2:-paper_assets/04_manuscript/build_main}"
 TEXLIVE_BIN="/share/home/202520143645/texlive/2026/bin/x86_64-linux"
 TEX_DIR="$(dirname "$TEX")"
-LATEX_ENGINE="${LATEX_ENGINE:-xelatex}"
+LATEX_ENGINE="${LATEX_ENGINE:-pdflatex}"
 
 cd "$ROOT"
 

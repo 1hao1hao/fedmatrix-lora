@@ -41,35 +41,36 @@ Federated fine-tuning, low-rank adaptation, client-aware matrix selection, resou
 \end{IEEEkeywords}
 
 \section{Introduction}
-Large pretrained models are increasingly adapted to tasks whose training data are distributed across organizations or devices. Federated learning (FL) enables these participants, referred to as clients, to improve a shared model without pooling their raw data~\cite{mcmahan2017communication,kairouz2021advances}. However, updating all model weights can exceed the memory, computation, and communication capacities of individual clients. Low-rank adaptation (LoRA) reduces this burden by freezing the pretrained backbone and training compact low-rank factors attached to selected weight projections~\cite{hu2022lora}. Federated LoRA therefore reduces the trainable footprint, but leaves an important resource-allocation question: which adapter parameters should each client update?
+Large pretrained models are increasingly adapted to downstream tasks using data distributed across multiple organizations or devices. Federated learning (FL) enables these participants, referred to as clients, to improve a shared model without pooling their raw data~\cite{mcmahan2017communication,kairouz2021advances}. However, updating all model weights can exceed the memory, computation, and communication capacities of individual clients. Low-rank adaptation (LoRA) reduces this burden by freezing the pretrained backbone and training compact low-rank factors attached to selected weight projections~\cite{hu2022lora}. Federated LoRA therefore reduces the trainable footprint, but leaves an important resource-allocation question: which adapter parameters should each client update under its limited resources?
 
-A common way to accommodate heterogeneous clients is to adjust the LoRA rank, namely the inner dimension of its trainable low-rank factors. Lower ranks reduce adapter parameters and associated optimizer states. Nevertheless, training memory also includes intermediate activations required for backpropagation, whose cost does not necessarily decrease proportionally with rank. Fed-HeLLo addresses this distinction through heterogeneous allocation of trainable LoRA layers according to client resources and layer importance~\cite{zhang2025fedhello}. This shifts the allocation decision from how much capacity to assign within an adapter to which locations in the network should receive updates.
+A natural approach to accommodate client heterogeneity is to adjust the LoRA rank, namely the inner dimension of its trainable low-rank factors. Reducing the rank decreases the number of trainable parameters and associated optimizer states. However, the overall training memory footprint also depends on intermediate activations retained for backpropagation, whose cost does not necessarily decrease proportionally with the LoRA rank. To address this limitation, Fed-HeLLo allocates trainable LoRA layers heterogeneously according to client resources and layer importance~\cite{zhang2025fedhello}. This approach shifts the allocation decision from determining the adaptation capacity within each layer to identifying which layers should be updated. Nevertheless, it still treats each layer as the basic unit of adaptation, potentially overlooking finer-grained differences in the contributions of individual weight matrices.
 
-Layer-level allocation is a useful step toward selective adaptation, but its granularity can still constrain the choice of trainable parameters. A Transformer block contains distinct projections, including Query (Q), Key (K), and Value (V), each of which can receive an independent LoRA update. Previous studies have shown that adaptation value need not be uniform across projections or depths~\cite{hu2022lora,fm_adalora2023}. When these projections are bound into an indivisible layer-level choice, updating one useful projection also consumes budget on the others in that group. Matrix-level selection relaxes this coupling by allowing useful projections to be selected across different blocks. This raises a natural question: under the same importance criterion and training budget, does independent matrix selection improve adaptation over whole-layer grouping?
+In particular, a Transformer block consists of multiple weight projections, such as Query (Q), Key (K), and Value (V), each of which can be equipped with an independent LoRA adapter. Existing studies suggest that the benefits of parameter adaptation can vary across different projections and network depths~\cite{hu2022lora,fm_adalora2023}. Consequently, treating all projections within a layer as an indivisible allocation unit may introduce unnecessary resource consumption: selecting a layer because of one particularly useful projection also activates its other projections, even when their adaptation benefits are relatively limited. Matrix-level selection provides a finer-grained alternative by allowing individual weight projections to be independently selected across Transformer blocks. This leads to a fundamental question: whether, under the same importance criterion and training budget, independently selecting target matrices can achieve better adaptation performance than allocating entire layers as indivisible units.
 
-To examine this question, we compare independent matrix selection with whole-layer allocation using the same client-local importance scores. Both schemes activate 12 rank-8 Q/K/V adapters on CIFAR100/ViT-base, but the former selects individual projections whereas the latter selects four complete Q/K/V groups. The comparison covers three data partitions and two starting checkpoints, with matched short-term training runs. As shown in Fig.~\ref{fig:fm-motivation}, matrix-level selection achieves larger held-out validation-loss reductions in all six partition--checkpoint means and all 18 seed-level paired means. This observation motivates target-matrix granularity as a practical dimension of resource-constrained adaptation.
+To investigate this question, we conduct a controlled comparison between independent matrix selection and whole-layer allocation using identical client-local importance scores. Specifically, both schemes activate $12$ rank-8 Q/K/V adapters on CIFAR100 with ViT-Base. The difference lies solely in the allocation granularity: matrix-level selection independently chooses individual projections, whereas layer-level allocation selects four complete Q/K/V groups.
+We evaluate both schemes across three data partitions and two starting checkpoints, with matched short-term training runs. As shown in Fig.~\ref{fig:fm-motivation}, matrix-level selection achieves larger held-out validation-loss reductions in all six partition--checkpoint means and all $18$ seed-level paired means. These results provide empirical evidence that finer-grained target selection can improve adaptation effectiveness under a fixed parameter budget, motivating matrix-level allocation as a promising design principle for resource-constrained federated fine-tuning.
 
 \begin{figure}[!t]
   \centering
   \includegraphics[width=.95\columnwidth]{figures/fig1_p2_local_only.pdf}
-  \caption{Matrix-level versus whole-layer allocation using client-local importance scores. Positive values indicate larger held-out validation-loss reduction from matrix-level selection. Open circles denote individual seed means averaged over five clients; filled diamonds and error bars indicate the three-seed mean and sample standard deviation. Panel scales differ.}
+  \caption{Comparison of matrix-level and whole-layer allocation using identical client-local importance scores. Positive values indicate larger held-out validation-loss reductions achieved by matrix-level selection. Open circles represent individual seed means averaged over five clients, while filled diamonds and error bars denote the three-seed mean and sample standard deviation, respectively. Note that the axis scales differ between panels.}
   \label{fig:fm-motivation}
 \end{figure}
 
-Independent selection introduces a further question: which matrices should a particular client train? Although clients share the current global adapter, their local data may induce different sensitivities to the same target projection. We therefore use a client-specific matrix importance score, computed from the squared gradients of the local loss, to estimate the relative value of candidate updates. This lightweight assessment uses data already available on each client and does not require an additional server-held proxy dataset. The scores guide which target projections deserve the limited training budget.
+While finer-grained selection offers greater flexibility, it also raises a key question: which target matrices should each client update? Although all clients share the same global adapter, their local data distributions may induce different sensitivities to the target projection. A matrix that is particularly beneficial for one client may contribute less to another client's local objective. Therefore, a uniform target-selection strategy may fail to capture client-specific adaptation requirements. To address this issue, we introduce a client-specific matrix importance score based on the squared gradients of the local loss, which estimates the relative importance of candidate matrix updates. This lightweight assessment can be performed using locally available data without requiring an additional server-held proxy dataset, thereby providing a practical basis for prioritizing target matrices under limited training resources.
 
-Importance scores alone, however, do not determine which updates can actually be executed. Clients have different memory capacities and training speeds, while the server must coordinate their decisions under a shared round budget and synchronization deadline. The resulting problem therefore couples two decisions: estimating matrix importance from each client's data and translating these scores into feasible training configurations that can be coordinated across clients.
+However, identifying important matrices does not directly translate into feasible training decisions. Clients exhibit heterogeneous memory capacities and computational capabilities, which constrain the number and combination of matrices they can update within a communication round. Meanwhile, the server needs to coordinate client configurations under a shared training budget and a global synchronization deadline. These considerations introduce two tightly coupled challenges: (i) client-aware importance assessment, which identifies valuable target matrices based on heterogeneous local data; and (ii) resource-aware configuration coordination, which converts local importance estimates into feasible client configurations while jointly accounting for the system-wide budget and latency constraints. Addressing these challenges independently may lead to suboptimal decisions, as locally preferred configurations do not necessarily yield the best system-level allocation.
 
-We propose FedMATRIX-LoRA to address these coupled decisions. Each client computes matrix importance scores using a local mini-batch, applies position-aware calibration, and generates candidate configurations satisfying its resource limits. The server jointly selects client configurations under the shared budget and latency objective. Selected clients train their assigned LoRA factors, and matrix-wise aggregation combines updates from potentially different client subsets into the global adapter. The framework thus connects fine-grained, client-aware target selection with resource-feasible federated training.
-
-Our contributions are threefold:
+To address these challenges,
+we propose FedMATRIX-LoRA, a resource-aware federated fine-tuning framework that integrates client-specific matrix selection with system-level resource coordination. Specifically, each client first computes matrix importance scores using a local mini-batch, applies position-aware calibration, and generates candidate configurations satisfying its resource limits. The server then jointly selects client configurations under the shared budget and latency objective. By coordinating fine-grained target selection, heterogeneous resource allocation, and selective aggregation, FedMATRIX-LoRA enables clients to adapt different subsets of model parameters while maintaining a common federated model.
+Our contributions are summarized as follows:
 \begin{itemize}
 \item We formulate importance-guided target-matrix selection for resource-constrained federated fine-tuning, allowing projections within a Transformer block to be selected independently. A matched-budget study with client-local scoring demonstrates the benefit of independently selecting target projections over whole-layer allocation.
 \item We develop FedMATRIX-LoRA to connect client-local matrix importance scoring with resource-feasible configuration generation, shared-budget coordination, and matrix-wise aggregation. Clients can update distinct target subsets while contributing to a common global adapter.
 \item We provide a conditional stationarity analysis of selective aggregation and evaluate the framework across image classification, language understanding, and dialogue summarization. Controlled scoring and ablation studies examine the mechanisms separately from the complete system's performance.
 \end{itemize}
 
-Section~\ref{Sec.relatedworks} positions the work relative to prior studies. Section~\ref{sec.model} defines the system model and allocation problem. Section~\ref{Sec.alg} presents the framework and its analysis, and Section~\ref{Sec.evaluation} reports the evaluation. Section~\ref{Sec.conclusion} concludes the paper.
+The remainder of the paper is organized as follows. Section~\ref{Sec.relatedworks} reviews related work. Section~\ref{sec.model} introduces the system model and formulates the problem. Section~\ref{Sec.alg} presents the proposed framework and its analysis. Section~\ref{Sec.evaluation} reports the experimental results, and Section~\ref{Sec.conclusion} concludes the paper.
 
 \section{Related Work}\label{Sec.relatedworks}
 \noindent\textbf{Parameter-efficient and importance-guided adaptation.}
@@ -90,9 +91,9 @@ FedEx-LoRA addresses the mismatch associated with aggregating low-rank factors, 
 \section{System Model and Problem Formulation}\label{sec.model}
 
 \subsection{System Model and Federated LoRA Preliminaries}
-We consider a heterogeneous federated LoRA fine-tuning system consisting of one server and $N$ clients. Each client $i$ owns a private local dataset $\mathcal{D}_i$, an on-device training-memory capacity $M_i^{\max}$ (corresponding to the available GPU device memory in our implementation), an estimated communication bandwidth $B_i$, and heterogeneous computational resources. To preserve data privacy, all local datasets remain on their corresponding clients throughout the training process and are never uploaded to the server. The server initializes a pretrained backbone model $\Theta^0$, which remains frozen during federated fine-tuning, and maintains the global LoRA adapter parameters $\theta^k$ at communication round $k$.
+We consider a heterogeneous federated LoRA fine-tuning system consisting of one central server and $N$ clients. Each client $i$ maintains a private local dataset $\mathcal{D}_i$ and is characterized by an available training-memory capacity $M_i^{\max}$, an estimated communication bandwidth $B_i$, and heterogeneous computational resources. To preserve data privacy, raw training data remain locally stored and are never transmitted to the server. The server initializes a pretrained backbone model $\Theta^0$, which remains frozen during federated fine-tuning, and maintains the global LoRA adapter parameters $\theta^k$ at round $k$.
 
-Let $n_i=|\mathcal{D}_i|$ denote the number of local  training samples at client $i$. Federated LoRA fine-tuning aims to minimize the following global objective
+Let $n_i=|\mathcal{D}_i|$ denote the number of training samples at client $i$. The objective of federated LoRA fine-tuning is to minimize the following global empirical loss:
 \begin{equation}
 F(\theta)=\frac{1}{N}\sum_{i=1}^{N}F_i(\theta),
 \end{equation}
@@ -106,13 +107,13 @@ F_i(\theta)=
 \end{equation}
 and $\ell(\cdot)$ denotes the task loss evaluated using the frozen backbone $\Theta^0$ and trainable LoRA parameters $\theta$.
 
-For a target linear transformation $W_j\in\mathbb{R}^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$, LoRA parameterizes its update as
+For a target linear transformation $W_j\in\mathbb{R}^{d_{\mathrm{out}}\times d_{\mathrm{in}}}$, LoRA represents its trainable update as
 \begin{equation}
 \Delta W_j=B_jA_j,
 \end{equation}
 where $A_j\in\mathbb{R}^{r\times d_{\mathrm{in}}}$ and $B_j\in\mathbb{R}^{d_{\mathrm{out}}\times r}$ are low-rank matrices with rank $r\ll \min(d_{\mathrm{in}},d_{\mathrm{out}})$.
 
-We treat the trainable adapter subset as a client-specific decision. A target matrix denotes a pretrained projection, such as Query, Key, or Value; selecting it means updating its associated LoRA factors, not the frozen pretrained matrix itself. The rank of every selected adapter is fixed to the same value, so configuration differences arise from target selection.
+In this work, we treat the selection of trainable LoRA adapters as a client-specific decision. Specifically, a target matrix refers to a pretrained weight projection, such as Query, Key, or Value, and activating this matrix means updating its associated LoRA factors rather than the original pretrained weight. To isolate the effect of target selection granularity, we fix the LoRA rank to the same value for all activated adapters. Consequently, different client configurations are distinguished by the selected target matrices rather than by their individual adaptation ranks.
 
 \subsection{Client-Aware Matrix-Level LoRA Allocation}
 We formulate federated LoRA allocation at the target-matrix granularity.
@@ -121,10 +122,10 @@ Let
 \mathcal{A}=\{W_1,W_2,\ldots,W_L\}
 \end{equation}
 denote the ordered set of LoRA-compatible target matrices extracted from the
-backbone. These matrices include the Query, Key, Value, output, and feed-forward projection matrices in Transformer blocks. 
+backbone. These matrices include the Query, Key, Value, output, and feed-forward projection matrices in Transformer blocks.
 
 For client $i$ at communication round $k$, the matrix activation
-decision is represented by the binary vector
+decision is represented by a binary vector
 \begin{eqnarray}
 \mathbf m^k_i=[{m}_{i,1}^k,\cdots,{m}_{i,L}^k],
 \end{eqnarray}
@@ -138,15 +139,14 @@ where
 \right.
 \end{eqnarray}Each activation vector therefore specifies the subset of LoRA target matrices trained by client $i$ during communication round $k$.
 
-Let $V_i^k(\mathbf m_i^k)$ denote the profiled utility of client $i$'s matrix configuration. It is computed from local data at the current global adapter and summarizes the estimated priority of the selected updates. We set $V_i^k(\mathbf 0)=0$. The profiling procedure is defined in Section~\ref{sec:fm-profiling}.
+Let $V_i^k(\mathbf m_i^k)$ denote the estimated adaptation utility associated with client $i$'s matrix configuration at round $k$. It is computed using the client's local data and the current global adapter, and quantifies the estimated contribution of the selected matrix updates. We define $V_i^k(\mathbf 0)=0$, corresponding to the configuration in which no LoRA adapter is activated. The detailed profiling procedure for estimating this utility is presented in Section~\ref{sec:fm-profiling}.
 
-Layer-group allocation is recovered by constraining all candidate matrices in a Transformer block to share the same selection indicator.
+Note that conventional layer-group allocation can be regarded as a special case of our matrix-level formulation. Specifically, it can be recovered by imposing an additional constraint that all target matrices belonging to the same Transformer block share an identical activation indicator. In contrast, our formulation allows individual projections within a block to be independently selected, providing greater flexibility in allocating limited adaptation resources.
 
 \subsection{Resource Constraints and Problem Formulation}
 The activation decision of LoRA target matrices determines the resource consumption of each participating client. We model the training cost, training-memory usage, and training latency separately.
 
 First, let $c_i(\mathbf m^k_i)$ denote the normalized training cost associated with matrix configuration $\mathbf m^k_i$. We approximate this cost by the number of activated rank-8 matrices, $c_i(\mathbf m^k_i)=\sum_{j=1}^{L}m_{i,j}^k$. This standardized count is not a measurement of matrix-specific computation or memory, which can differ even at the same rank; memory is modeled separately below.
-
 
 Training-memory consumption depends on both the number and positions of activated matrices. For any nonzero \(\mathbf m\), let
 \(\mathcal{J}(\mathbf m)=\{j\mid m_j=1\}\) and \(j_{\min}(\mathbf m)=\min\mathcal{J}(\mathbf m)\).
@@ -160,7 +160,7 @@ $M_i^{\mathrm{fixed}}$
 denotes the memory occupied by the frozen backbone and fixed runtime buffers,
 $q_i(r)$ is the parameter-and-optimizer memory per activated rank-\(r\) LoRA matrix, and
 $\mu_{i,j}$ is retained activation memory. The last term reflects the position-dependent memory characteristic of Transformer
-fine-tuning: activating an earlier matrix requires retaining a longer backward propagation path and therefore consumes more activation memory. 
+fine-tuning: activating an earlier matrix requires retaining a longer backward propagation path and therefore consumes more activation memory.
 
 The latency of client $i$ consists of local computation and communication. Let $\gamma_i$ denote its computation coefficient, $\sigma_i$ the communication size per activated matrix, and $B_i$ its available bandwidth. Its latency is
 \begin{equation}
@@ -172,7 +172,6 @@ The latency of client $i$ consists of local computation and communication. Let $
 \label{eq:latency-model}
 \end{equation}
 The coefficients define an analytical resource profile; equal matrix-equivalent costs need not correspond to identical measured hardware costs.
-
 
 At communication round $k$, the server jointly determines the participating clients and their matrix configurations under a shared resource budget. Let $S_k$ denote the set of candidate clients,
 $z_i^k\in\{0,1\}$ indicate whether client $i$ participates in the current round,
@@ -216,25 +215,24 @@ T_{\max},
 \forall i:z_i^k=1 .
 \label{eq:joint-latency}
 \end{align}
-The objective maximizes the aggregated client-conditioned adaptation utility while minimizing round latency. Equations~\eqref{eq:joint-budget}--\eqref{eq:joint-latency} impose the round-level matrix-equivalent budget, participation consistency, activated-matrix bounds, per-client training-memory limits, and the round deadline. In particular, Eqs.~\eqref{eq:participation} and \eqref{eq:bound} together ensure that an inactive client selects no matrix, whereas an active client selects between \(\ell_i^{\min}\) and \(\ell_i^{\max}\) matrices.
-
-
-The formulation couples client-level feasibility with a shared round budget. We implement it by constructing feasible configurations locally and coordinating these configurations at the server.
+The objective maximizes the aggregated client-conditioned adaptation utility while minimizing round latency. Equations~\eqref{eq:joint-budget}--\eqref{eq:joint-latency} impose the round-level matrix-equivalent budget, participation consistency, activated-matrix bounds, per-client training-memory limits, and the round deadline. In particular, Eqs.~\eqref{eq:participation} and \eqref{eq:bound} jointly enforce consistent participation decisions: when $z_i^k=0$, all elements of $\mathbf m_i^k$ must be zero; conversely, when $z_i^k=1$, the client must activate at least $\ell_i^{\min}$ and at most $\ell_i^{\max}$ target matrices. The variable $\tau^k$ therefore captures the maximum latency among participating clients, reflecting the synchronization bottleneck in FL.
 
 \section{FedMATRIX-LoRA Design}\label{Sec.alg}
 \subsection{Framework Overview}
-FedMATRIX-LoRA implements importance-guided matrix selection through client-conditioned assessment and resource-feasible allocation. Figure~\ref{fig:overview} separates these roles. Clients compute matrix importance scores using local data and form configurations of independently selectable targets. The server coordinates the configurations under the round budget and latency objective. Clients then update the assigned factors, and their contributions are aggregated matrix-wise into the next shared adapter. The following subsections specify the scoring rule, allocation procedure, training protocol, and conditional analysis.
+FedMATRIX-LoRA realizes importance-guided matrix selection through a client-conditioned profiling and resource-aware allocation framework. As illustrated in Fig.~\ref{fig:overview}, the framework consists of four main stages: client-side matrix importance evaluation, local feasible configuration generation, server-side resource coordination, and federated training with matrix-wise aggregation.
+
+Specifically, each client evaluates the importance of candidate target matrices using its local data and the current global adapter. Based on the resulting importance scores and its available resources, each client constructs a set of feasible matrix configurations. The server then coordinates these candidate configurations to maximize the aggregated adaptation utility while satisfying the shared training budget and global latency constraint. Finally, selected clients perform local LoRA updates on their assigned matrices, and the server aggregates the returned updates independently for each target matrix to obtain the next global adapter. The following subsections detail the importance evaluation mechanism, resource-aware allocation strategy, federated training procedure, and theoretical analysis of the proposed aggregation mechanism.
 
 \begin{figure*}[!t]
-  \centering
-  \includegraphics[width=.98\textwidth]{figures/fig2_method_overview_repaired.pdf}
-  \caption{FedMATRIX-LoRA workflow: client-conditioned profiling, local feasible configuration generation, budget- and latency-aware server coordination, and local training with matrix-wise aggregation.}
-  \label{fig:overview}
+\centering
+\includegraphics[width=.98\textwidth]{figures/fig2_method_overview_repaired.pdf}
+\caption{Overview of FedMATRIX-LoRA, comprising client-conditioned matrix importance evaluation, local feasible configuration generation, budget- and latency-aware server coordination, and selective local training with matrix-wise aggregation.}
+\label{fig:overview}
 \end{figure*}
 
 \subsection{Client-Conditioned Matrix Importance Scoring}\label{sec:fm-profiling}
 \noindent\textbf{Local matrix importance.}
-Matrix-level allocation requires an importance score for each candidate projection. At the current global adapter, gradients of a client's local loss describe the sensitivity of that client's objective to the associated LoRA parameters. We use these gradients to score candidate matrices before selecting a trainable subset. The raw score and its depth-calibrated counterpart represent two forms of the same importance estimate; configuration utility subsequently combines the scores of selected matrices.
+Federated clients often hold heterogeneous, non-identically distributed data. Although they share the same global adapter, their local training objectives differ, potentially leading to different gradient sensitivities and importance rankings for the same target matrices. A shared importance ranking may therefore overlook client-specific adaptation preferences. To account for this heterogeneity, FedMATRIX-LoRA evaluates matrix importance directly from each client's local loss before selecting trainable targets. The resulting gradient-based scores guide matrix selection, while positional calibration and configuration utility further translate these scores into resource-aware allocation decisions.
 
 \noindent\textbf{A single-pass gradient score.}
 Gradient- and Fisher-based criteria have been used to select trainable parameters and LoRA layers~\cite{fm_fish2021,zhang2025fedhello}. We use a gradient-squared criterion that evaluates all candidate targets in one backward pass, rather than trial-training individual configurations. During a refresh at round $k$, client $i$ attaches LoRA modules to the candidate projections, loads the current global adapter $\theta^k$, and evaluates the average loss on a local mini-batch $\mathcal B_i^k$. Let $\theta_j^k$ denote the LoRA factors associated with target matrix $j$. Its raw score is
@@ -485,6 +483,13 @@ SAMSum & Dialogue summarization & OPT-1.3B \cite{zhang2022opt} & IID, Len-M, Len
   \label{fig:matrix}
 \end{figure*}
 
+\begin{figure*}[!t]
+  \centering
+  \includegraphics[width=.98\textwidth]{figures/fig4_vision_curves.pdf}
+  \caption{CIFAR100 image-classification trajectories. Top: Accuracy versus cumulative matrix-equivalent budget. Bottom: Accuracy versus cumulative modeled time. The legend below applies to both rows.}
+  \label{fig:vision-curves}
+\end{figure*}
+
 \begin{table}[t]
 \centering
 \caption{System and training profile.}
@@ -522,23 +527,25 @@ We compare \method{} with representative baselines, including homogeneous LoRA t
 \subsection{Task Performance and Resource Efficiency}
 Fig.~\ref{fig:matrix} compares the best observed task metric across 14 evaluation settings. As shown in Fig.~\ref{fig:matrix}, \method{} consistently ranks first across all CIFAR100, GLUE, and SAMSum settings, covering both IID and heterogeneous data partitions. Compared with heterogeneous-rank and quantization-based baselines, \method{} also delivers substantially higher peak performance. For example, on MNLI IID, HETLoRA-style and FAH-QLoRA-style achieve $0.796$ and $0.808$, respectively, whereas \method{} reaches $0.880$. On CIFAR100 IID, the corresponding accuracies are $0.806$, $0.810$, and $0.900$, showing the performance of the complete framework under the reported evaluation protocol.
 
-The budget--quality trajectories in Fig.~\ref{fig:budget-curves} characterize the performance obtained as the cumulative matrix-equivalent cost increases. Together with the matched-target comparison in Table~\ref{tab:time-to-quality}, they quantify the resource trade-off of the complete framework.
+The budget--quality and modeled-time--quality trajectories are grouped by task family in Figs.~\ref{fig:vision-curves}--\ref{fig:other-glue-curves}. Together with the matched-target comparison in Table~\ref{tab:time-to-quality}, they quantify the resource trade-off of the complete framework.
+
+
 
 \begin{figure*}[!t]
   \centering
-  \includegraphics[width=.92\textwidth]{figures/fig4_budget_curves.pdf}
-  \caption{Budget--quality trajectories for 11 classification scenarios; \method{} is emphasized.}
-  \label{fig:budget-curves}
+  \includegraphics[width=.98\textwidth]{figures/fig5_nli_curves.pdf}
+  \caption{MNLI and QNLI language-inference trajectories. Top: cumulative matrix-equivalent budget; bottom: cumulative modeled time. Accuracy is shown on each vertical axis; the legend below applies to both rows.}
+  \label{fig:nli-curves}
 \end{figure*}
 
 \begin{figure*}[!t]
   \centering
-  \includegraphics[width=.92\textwidth]{figures/fig5_time_curves.pdf}
-  \caption{Modeled-time--quality trajectories for all 11 classification scenarios under the same analytical client profiles as Fig.~\ref{fig:budget-curves}.}
-  \label{fig:time-curves}
+  \includegraphics[width=.98\textwidth]{figures/fig6_other_glue_curves.pdf}
+  \caption{QQP paraphrase and SST-2 sentiment-classification trajectories. Top: cumulative matrix-equivalent budget; bottom: cumulative modeled time. Accuracy is shown on each vertical axis; the legend below applies to both rows.}
+  \label{fig:other-glue-curves}
 \end{figure*}
 
-Figure~\ref{fig:time-curves} reports the corresponding trajectories against cumulative modeled latency under the same analytical client profiles. The matched-target results in Table~\ref{tab:time-to-quality} summarize the modeled-time savings; these values are distinct from end-to-end measured runtime.
+The lower panels in Figs.~\ref{fig:vision-curves}--\ref{fig:other-glue-curves} use the same analytical client profiles as their budget counterparts. The matched-target results in Table~\ref{tab:time-to-quality} summarize modeled-time savings, which are distinct from end-to-end measured runtime.
 
 We additionally compare the resources required to reach the peak classification accuracy. Table~\ref{tab:time-to-quality} reports the cumulative-cost and modeled-time savings ($\Delta\overline C$ and $\Delta T$) of \method{} relative to the least-resource baseline reaching the same target. Across all $11$ classification scenarios, \method{} uses fewer resources, with median savings of $41.3\%$ in cumulative budget and $42.3\%$ in modeled elapsed time, demonstrating consistently higher resource efficiency across diverse workloads.
 
@@ -584,11 +591,11 @@ We measure the agreement between predicted and observed rankings using Spearman'
 Table~\ref{tab:fm-score-reliability} shows that both scoring variants are positively correlated with actual adaptation gains across all six settings. Depth-calibrated scores achieve mean correlations of $0.657$--$0.876$ and improve upon raw scores in five of the six settings. Raw scores perform better in the Dirichlet-$0.1$ initialization setting. These results support using gradient-based matrix importance to guide configuration selection, while positional calibration provides an additional, setting-dependent adjustment.
 
 \subsection{Ablation of Matrix-Level Adaptation}\label{sec:fm-ablations}
-We isolate three components using SST-2/RoBERTa-base with a Dirichlet-$1.0$ partition. Full is compared with Server-Proxy, which replaces local scores by a shared score computed on a reserved training-only proxy set; Layer-Level, which retains local scoring but ties Q/K/V choices within each block; and No-Depth, which removes only the positional multiplier. All variants use the same private-data and proxy splits within each seed, rank eight, local optimizer settings, candidate-client protocol, resource limits, and 80-round horizon. Their actual selected clients and target subsets remain outcomes of allocation. The three seeds are 2024--2026, and each run consumes a cumulative matrix-equivalent budget of 7,200. This controlled study has its own proxy reservation and is reported separately from the historical main comparison.
+We isolate three components in two controlled Dirichlet-$1.0$ settings. On SST-2/RoBERTa-base at a cumulative matrix-equivalent budget of 7,200, Full is compared with Server-Proxy, which replaces local scores by a shared score computed on a reserved training-only proxy set, and No-Depth, which removes the positional multiplier. On QNLI/RoBERTa-base at a budget of 4,800, Full is compared with Layer-Level, which retains local scoring but ties Q/K/V choices within each block. Within each setting and seed, variants share the private-data and proxy splits, rank eight, local optimizer settings, candidate-client protocol, resource limits, and 80-round horizon. All results use seeds 2024--2026; comparisons are made only within the same setting.
 
 \begin{table}[t]
 \centering
-\caption{SST-2 component ablation at a cumulative matrix-equivalent budget of 7,200. Validation Accuracy is reported in percent as mean $\pm$ sample standard deviation over three seeds. Best denotes the peak within each run. Bold marks the largest mean in each metric column.}
+\caption{Component ablations in two controlled settings. Validation accuracy (\%) is mean $\pm$ sample standard deviation over three seeds; best is the peak within each run. Bold marks the largest mean within each setting and metric.}
 \label{tab:fm-ablations}
 \small
 \setlength{\tabcolsep}{4pt}
@@ -596,67 +603,46 @@ We isolate three components using SST-2/RoBERTa-base with a Dirichlet-$1.0$ part
 \toprule
 Variant & Final Accuracy & Best Accuracy \\
 \midrule
-Full & $\mathbf{90.60}\pm0.72$ & $90.87\pm0.50$ \\
+\multicolumn{3}{@{}l}{\textit{SST-2 / Dirichlet 1.0 / budget 7,200}} \\
+Full & $\mathbf{90.60}\pm0.72$ & $\mathbf{90.87}\pm0.50$ \\
 Server-Proxy & $90.47\pm0.81$ & $90.80\pm0.87$ \\
-Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$ \\
-No-Depth & $90.47\pm0.61$ & $\mathbf{90.93}\pm0.42$ \\
+No-Depth & $90.40\pm0.53$ & $90.67\pm0.64$ \\
+\addlinespace[2pt]
+\multicolumn{3}{@{}l}{\textit{QNLI / Dirichlet 1.0 / budget 4,800}} \\
+Full & $\mathbf{76.07}\pm0.92$ & $\mathbf{76.87}\pm0.70$ \\
+Layer-Level & $63.47\pm0.81$ & $65.80\pm0.72$ \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Table~\ref{tab:fm-ablations} summarizes the three-seed ablation results at an equal cumulative budget of 7,200. Full achieves the highest mean final accuracy (90.60\%), exceeding Server-Proxy, Layer-Level, and No-Depth by 0.13, 0.53, and 0.13 percentage points, respectively. The largest reduction in mean final accuracy occurs when independent matrix selection is replaced by whole-layer allocation, consistent with the granularity study in Fig.~\ref{fig:fm-motivation}. No-Depth achieves the highest mean best accuracy (90.93\%). These comparisons distinguish the contributions of selection granularity, scoring source, and positional calibration.
+Table~\ref{tab:fm-ablations} reports three-seed results under each setting's matched budget. On QNLI, binding Q/K/V within layers lowers mean final and best accuracy relative to Full by 12.60 and 11.07 percentage points, respectively; all three paired final-accuracy differences are positive. This complements the fixed-budget granularity study in Fig.~\ref{fig:fm-motivation}. On SST-2, Full exceeds Server-Proxy and the corrected No-Depth variant in mean final accuracy by 0.13 and 0.20 percentage points, respectively. The QNLI and SST-2 numbers are not cross-setting comparisons.
+
+We separately ablate server scheduling by replacing MCKP with random selection from the same feasible client menus. Table~\ref{tab:fm-scheduling} reports all three evaluated Dirichlet-$1.0$ tasks. At nearly identical consumed budgets, MCKP reduces modeled elapsed time by 60.6--63.1\% and yields higher mean final accuracy in each task. Peak accuracy is higher for random scheduling on QNLI and SST-2; the scheduling benefit here is primarily the modeled time--quality trade-off.
+
+\begin{table}[t]
+\centering
+\caption{Scheduling ablation (three-seed means). Full uses MCKP; Random selects from the same feasible menus. Time is modeled elapsed time in seconds; cost is cumulative matrix-equivalent cost. These runs form a separate matched cohort from Table~\ref{tab:fm-ablations}.}
+\label{tab:fm-scheduling}
+\small
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+Task & Schedule & Final (\%) & Best (\%) & Time & Cost \\
+\midrule
+QNLI & Full & 76.87 & 76.87 & 1199 & 4799 \\
+ & Random & 76.13 & 78.73 & 3246 & 4799 \\
+SST-2 & Full & 90.47 & 90.80 & 1381 & 7200 \\
+ & Random & 90.40 & 91.13 & 3659 & 7200 \\
+QQP & Full & 79.13 & 79.13 & 1517 & 9500 \\
+ & Random & 77.87 & 78.80 & 3854 & 9389 \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 \FloatBarrier
 \section{Conclusion}\label{Sec.conclusion}
 FedMATRIX-LoRA treats individual LoRA target projections as selectable adaptation units under heterogeneous client resources. A controlled study with client-local importance scores demonstrates larger short-term adaptation gains from independent matrix selection than from whole-layer binding across the evaluated partition and checkpoint settings. The framework evaluates priorities on local data, constructs feasible configurations, and coordinates their execution under a shared budget before matrix-wise aggregation. A conditional analysis relates the resulting selective updates to effective-update bias and matrix coverage. The main benchmarks and controlled ablations assess complementary aspects of this design: the complete framework's performance and resource trade-offs, and the effects of the scoring and allocation mechanisms. Together, these results motivate importance-guided target selection as a practical dimension of resource-constrained federated adaptation.
 
-\appendices
-\section{Proofs for Matrix-Wise Aggregation}
-\label{app:fm-convergence}
-\begin{proof}[Proof of Theorem~\ref{thm:fm-stationarity}]
-Condition on $\mathcal H_k$ and set $a=P^k\nabla F(\theta^k)$ and
-$\bar v=\mathbb E[v^k\mid\mathcal H_k]=a+b^k$.
-Because the update is supported on $P^k$, smoothness gives
-\begin{align}
- \mathbb E[F(\theta^{k+1})\mid\mathcal H_k]
- \le{}&F(\theta^k)-\gamma\langle a,\bar v\rangle\\
- &+\frac{\beta\gamma^2}{2}
- \left(\|\bar v\|^2+\mathbb E[\|\xi^k\|^2\mid\mathcal H_k]\right).\nonumber
-\end{align}
-Use $2\langle a,\bar v\rangle=\|a\|^2+\|\bar v\|^2-\|b^k\|^2$ and
-$\gamma\le1/\beta$ to discard the nonpositive term
-$-\gamma(1-\beta\gamma)\|\bar v\|^2/2$. Taking total expectations yields
-\begin{align}
- \mathbb E F(\theta^{k+1})\le{}&\mathbb E F(\theta^k)
- -\frac\gamma2\mathbb E\|P^k\nabla F(\theta^k)\|^2\\
- &+\frac\gamma2B_{\mathrm{upd}}^2
- +\frac{\beta\gamma^2}{2}S_{\mathrm{upd}}^2.\nonumber
-\end{align}
-Summing over $k$ telescopes the loss terms. The lower bound on $F$ gives
-\begin{equation}
- \frac1K\sum_k\mathbb E\|P^k\nabla F(\theta^k)\|^2
- \le\frac{2D_0}{\gamma K}+B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2.
-\end{equation}
-Apply the coverage condition and divide by $\alpha_{\mathrm{cov}}$.
-\end{proof}
-
-\begin{proof}[Proof of Lemma~\ref{lem:fm-selection-bias}]
-Let $d_i=g_{i,j}-g_j$ and $w_i=\mathbf1\{i\in\mathcal U_j\}/n_j$.
-Since $\sum_i d_i=0$, the selection bias equals $\sum_i(w_i-1/N)d_i$.
-Cauchy--Schwarz gives
-\begin{align}
- \left\|\sum_i(w_i-1/N)d_i\right\|^2
- &\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
- &=(1/n_j-1/N)N\zeta_j^2,
-\end{align}
-which is the claimed bound. For the full effective bias, define the remaining local-update discrepancy as $r=b-s$, with zero selection-bias blocks when no client updates a block. Then $\|b\|^2\le2\|s\|^2+2\|r\|^2$. The latter term includes local drift, optimizer effects, and any local-model mismatch; the selection lemma alone does not bound it.
-\end{proof}
-
-
-\section{Complete Local-Score Granularity Results}
-\label{app:fm-p2-details}
-Table~\ref{tab:fm-p2-complete} provides the complete numerical results underlying Fig.~\ref{fig:fm-motivation}. Each entry reports the additional held-out validation-loss reduction from matrix-level selection over whole-layer allocation using identical client-local scores. The differences are averaged across five clients within each seed and summarized as mean $\pm$ sample standard deviation over three seeds. All six setting-level mean differences are positive.
-\input{generated/fm_p2_complete_table.tex}
 
 \FloatBarrier
 \begin{thebibliography}{99}
@@ -881,5 +867,54 @@ Z. Zhang, R. Hu, P. Liu, and J. Xu,
 ``Fed-pilot: Optimizing LoRA allocation for efficient federated fine-tuning with heterogeneous clients,''
 \emph{arXiv preprint arXiv:2410.10200}, version 2, 2025.
 \end{thebibliography}
+
+\newpage
+\appendices
+\section{Proofs for Matrix-Wise Aggregation}
+\label{app:fm-convergence}
+\begin{proof}[Proof of Theorem~\ref{thm:fm-stationarity}]
+Condition on $\mathcal H_k$ and set $a=P^k\nabla F(\theta^k)$ and
+$\bar v=\mathbb E[v^k\mid\mathcal H_k]=a+b^k$.
+Because the update is supported on $P^k$, smoothness gives
+\begin{align}
+ \mathbb E[F(\theta^{k+1})\mid\mathcal H_k]
+ \le{}&F(\theta^k)-\gamma\langle a,\bar v\rangle\\
+ &+\frac{\beta\gamma^2}{2}
+ \left(\|\bar v\|^2+\mathbb E[\|\xi^k\|^2\mid\mathcal H_k]\right).\nonumber
+\end{align}
+Use $2\langle a,\bar v\rangle=\|a\|^2+\|\bar v\|^2-\|b^k\|^2$ and
+$\gamma\le1/\beta$ to discard the nonpositive term
+$-\gamma(1-\beta\gamma)\|\bar v\|^2/2$. Taking total expectations yields
+\begin{align}
+ \mathbb E F(\theta^{k+1})\le{}&\mathbb E F(\theta^k)
+ -\frac\gamma2\mathbb E\|P^k\nabla F(\theta^k)\|^2\\
+ &+\frac\gamma2B_{\mathrm{upd}}^2
+ +\frac{\beta\gamma^2}{2}S_{\mathrm{upd}}^2.\nonumber
+\end{align}
+Summing over $k$ telescopes the loss terms. The lower bound on $F$ gives
+\begin{equation}
+ \frac1K\sum_k\mathbb E\|P^k\nabla F(\theta^k)\|^2
+ \le\frac{2D_0}{\gamma K}+B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2.
+\end{equation}
+Apply the coverage condition and divide by $\alpha_{\mathrm{cov}}$.
+\end{proof}
+
+\begin{proof}[Proof of Lemma~\ref{lem:fm-selection-bias}]
+Let $d_i=g_{i,j}-g_j$ and $w_i=\mathbf1\{i\in\mathcal U_j\}/n_j$.
+Since $\sum_i d_i=0$, the selection bias equals $\sum_i(w_i-1/N)d_i$.
+Cauchy--Schwarz gives
+\begin{align}
+ \left\|\sum_i(w_i-1/N)d_i\right\|^2
+ &\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
+ &=(1/n_j-1/N)N\zeta_j^2,
+\end{align}
+which is the claimed bound. For the full effective bias, define the remaining local-update discrepancy as $r=b-s$, with zero selection-bias blocks when no client updates a block. Then $\|b\|^2\le2\|s\|^2+2\|r\|^2$. The latter term includes local drift, optimizer effects, and any local-model mismatch; the selection lemma alone does not bound it.
+\end{proof}
+
+
+\section{Complete Local-Score Granularity Results}
+\label{app:fm-p2-details}
+Table~\ref{tab:fm-p2-complete} provides the complete numerical results underlying Fig.~\ref{fig:fm-motivation}. Each entry reports the additional held-out validation-loss reduction from matrix-level selection over whole-layer allocation using identical client-local scores. The differences are averaged across five clients within each seed and summarized as mean $\pm$ sample standard deviation over three seeds. All six setting-level mean differences are positive.
+\input{generated/fm_p2_complete_table.tex}
 
 \end{document}

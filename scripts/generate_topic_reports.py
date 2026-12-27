@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import shutil
 import sys
@@ -212,6 +213,8 @@ REFERENCES = [
     "[37] Zhang S, Roller S, Goyal N, et al. OPT: Open pre-trained transformer language models[EB/OL]. arXiv:2205.01068, 2022.",
     "[38] Wang A, Singh A, Michael J, et al. GLUE: A multi-task benchmark and analysis platform for natural language understanding[C]//ICLR. 2019.",
     "[39] Gliwa B, Mochol I, Biesek M, et al. SAMSum corpus: A human-annotated dialogue dataset for abstractive summarization[C]//New Frontiers in Summarization. 2019: 70-79.",
+    "[40] Kirkpatrick J, et al. Overcoming catastrophic forgetting in neural networks[J]. Proceedings of the National Academy of Sciences, 2017, 114(13): 3521-3526. DOI: 10.1073/pnas.1611835114.",
+    "[41] Krizhevsky A. Learning multiple layers of features from tiny images[R]. Toronto: University of Toronto, 2009.",
 ]
 
 
@@ -340,7 +343,7 @@ def generate_proposal():
 
     basis_cell = doc.tables[1].cell(1, 0)
     add_text_block(basis_cell, SIGNIFICANCE + "\n\n" + STATE_OF_ART + "\n\n3、主要参考文献及出处")
-    add_reference_list(basis_cell, REFERENCES[:25], size=9.5)
+    add_reference_list(basis_cell, REFERENCES, size=9.5)
     delete_table_row(doc.tables[1], 0)
 
     plan_cell = doc.tables[2].cell(1, 0)
@@ -561,7 +564,7 @@ def text_to_latex(text):
     return "\n".join(blocks)
 
 
-def generate_tex_files():
+def generate_tex_files(proposal_only=False):
     proposal = latex_header("研究生学位（毕业）论文开题报告")
     proposal += rf"""
 \begin{{center}}
@@ -578,7 +581,7 @@ def generate_tex_files():
 \subsection*{{3、主要参考文献及出处}}
 \begingroup\small\setlength{{\parskip}}{{1pt}}\setlength{{\baselineskip}}{{12pt}}
 """
-    proposal += "\n\n".join(latex_escape(ref) for ref in REFERENCES[:25])
+    proposal += "\n\n".join(latex_escape(ref) for ref in REFERENCES)
     proposal += rf"""
 \endgroup
 \section*{{三、研究方案}}
@@ -625,6 +628,9 @@ M_i(\mathbf m) &= M_i^{{\mathrm{{fixed}}}}+q_i(r)c(\mathbf m)+\sum_{{j=j_{{\min}
     proposal += r"\section*{六、签字栏}\noindent 研究生（签名）：\underline{\hspace{5cm}}\hfill 年\quad 月\quad 日\par\vspace{2em}\noindent 指导教师（签名）：\underline{\hspace{5cm}}\hfill 年\quad 月\quad 日\end{document}"
     (OUT / "研究生学位论文开题报告_FedMATRIX-LoRA.tex").write_text(proposal, encoding="utf-8")
 
+    if proposal_only:
+        return
+
     review = latex_header("异构联邦微调中的LoRA资源分配与矩阵级调度研究综述")
     review += rf"""
 \begin{{abstract}}
@@ -644,12 +650,16 @@ M_i(\mathbf m) &= M_i^{{\mathrm{{fixed}}}}+q_i(r)c(\mathbf m)+\sum_{{j=j_{{\min}
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--proposal-only", action="store_true")
+    args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     p = generate_proposal()
-    r = generate_review()
-    generate_tex_files()
+    if not args.proposal_only:
+        r = generate_review()
+        print(r)
+    generate_tex_files(proposal_only=args.proposal_only)
     print(p)
-    print(r)
 
 
 if __name__ == "__main__":

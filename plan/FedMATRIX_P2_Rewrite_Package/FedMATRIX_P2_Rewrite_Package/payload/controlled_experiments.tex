@@ -1,0 +1,46 @@
+\subsection{Controlled Study of Selection Granularity}
+\label{sec:fm-granularity-study}
+The study in Fig.~\ref{fig:fm-motivation} isolates the trainable-subset decision from the choice of scoring data. We use CIFAR100/ViT-base with 36 Q/K/V candidates, five clients, IID and Dirichlet-$1.0/0.1$ partitions, and seeds 2024--2026. An independent server-proxy pool and a warm-up split are reserved from the training partition before client data are formed. Each client holds out 100 examples for validation. Local profiling uses 16 client-training examples; Proxy averages five disjoint 16-example proxy batches. The two checkpoints are adapter initialization and the result of 100 warm-up steps on the disjoint reserve, not two federated communication rounds.
+
+For each client, checkpoint, and source, the matrix selector maximizes the profiled score over feasible 12-target subsets. The layer selector evaluates all four-block combinations, with Q/K/V tied within each selected block. Both use the same source scores, depth factor, resource limits, and rank eight; the LoRA and jointly trained classifier parameter counts match. All 360 method records are feasible under the adopted resource model. Unselected adapters remain in the forward model but are frozen, and each configuration starts from the same validation loss. The 20-step AdamW runs use learning rate $10^{-3}$, identical data order within each pair, and controlled random states. This protocol measures adaptation from matched starting functions rather than the memory benefit of removing adapters.
+
+The matrix--layer differences are averaged over five clients within each seed, then summarized over three seeds. All 12 setting-level means are positive; 35 of 36 within-seed paired means and 161 of 180 client-level pairs favor matrix-level selection. The full numerical summary appears in Appendix~\ref{app:fm-p2-details}. Because improvements are observed under both scoring sources, the study supports relaxing whole-layer binding without requiring local scores to dominate proxy scores. Depth calibration follows the same partition-specific schedule as the method and is held fixed within each pair.
+
+\subsection{Scoring Reliability}\label{sec:fm-score-study}
+We next examine whether the additive utility supplies useful ranking information for configurations beyond the selected matrix--layer pair. At each client and checkpoint of the CIFAR100 study, we evaluate the original pool of 12 distinct feasible configurations, including score-guided and random subsets. Every configuration uses 12 rank-8 targets, the same training length, and a matched starting adapter. The outcome is its pre-training minus post-training loss on the held-out local examples. The layer configurations added for the granularity comparison are not appended to this pool.
+
+Spearman correlation is computed separately within each client--checkpoint pool for raw and depth-calibrated scores. We average the five client coefficients within each seed before reporting the three-seed mean and sample standard deviation. The statistics use the paired-random-state outcomes; configuration identities and score values remain unchanged.
+
+\input{generated/fm_a_verified_table.tex}
+
+The six setting-level mean correlations for the calibrated score range from \FMAdepthMin{} to \FMAdepthMax{}; \FMApositive{} of \FMAtotal{} client--checkpoint coefficients are positive. \FMAassociationSentence{} Table~\ref{tab:fm-score-reliability} reports raw and calibrated scores against the same outcomes, separating the informativeness of the gradient signal from the effect of the positional factor. This experiment concerns short-horizon configuration ranking; the following ablation evaluates the designs within full federated training.
+
+\subsection{Ablation of Matrix-Level Adaptation}\label{sec:fm-ablations}
+We isolate three components using SST-2/RoBERTa-base with a Dirichlet-$1.0$ partition. Full is compared with Server-Proxy, which replaces local scores by a shared score computed on a reserved training-only proxy set; Layer-Level, which retains local scoring but ties Q/K/V choices within each block; and No-Depth, which removes only the positional multiplier. All variants use the same private-data and proxy splits within each seed, rank eight, local optimizer settings, candidate-client protocol, resource limits, and 80-round horizon. Their actual selected clients and target subsets remain outcomes of allocation. The three seeds are 2024--2026, and each run consumes a cumulative matrix-equivalent budget of 7,200. This controlled study has its own proxy reservation and is reported separately from the historical main comparison.
+
+\begin{table}[t]
+\centering
+\caption{SST-2 component ablation at a cumulative matrix-equivalent budget of 7,200. Validation Accuracy is reported in percent as mean $\pm$ sample standard deviation over three seeds. Best denotes the peak within each run. Bold marks the largest mean in each metric column.}
+\label{tab:fm-ablations}
+\small
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcc@{}}
+\toprule
+Variant & Final Accuracy & Best Accuracy \\
+\midrule
+Full & $\mathbf{90.60}\pm0.72$ & $90.87\pm0.50$ \\
+Server-Proxy & $90.47\pm0.81$ & $90.80\pm0.87$ \\
+Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$ \\
+No-Depth & $90.47\pm0.61$ & $\mathbf{90.93}\pm0.42$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/fig6_ablation_budget.pdf}
+\caption{Three-seed mean validation Accuracy for all four ablation variants over their complete cumulative-budget trajectories. The endpoint variation and per-run peak metrics are reported in Table~\ref{tab:fm-ablations}. The horizontal axis is matrix-equivalent training cost, not measured runtime.}
+\label{fig:fm-ablation-budget}
+\end{figure}
+
+Table~\ref{tab:fm-ablations} reports both final and best Accuracy, and Fig.~\ref{fig:fm-ablation-budget} gives the full budget trajectories. Full attains the highest final mean, exceeding Server-Proxy, Layer-Level, and No-Depth by $0.13$, $0.53$, and $0.13$ percentage points, respectively. The largest final-mean change in this setting occurs when whole-layer binding is imposed, complementing the short-horizon granularity study. The differences are modest relative to run-to-run variation. Local and proxy-based assessment produce close observed means, while No-Depth achieves the slightly higher best mean of $90.93\%$. The ablation thus distinguishes the target-granularity contribution from the smaller endpoint effects of scoring source and calibration, rather than attributing the complete framework's main-benchmark gains to any single component.
