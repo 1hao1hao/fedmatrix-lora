@@ -1,0 +1,11 @@
+\begin{tikzpicture}
+\node[inner sep=0] (img) {\includegraphics[width=\linewidth]{system.pdf}};
+\begin{scope}[shift={(img.north west)},x=.00117647\linewidth,y=-.00117647\linewidth]
+\fill[white] (176,22) rectangle (346,49);
+\fill[white] (232,138) rectangle (339,177);
+\node[align=center,font=\sffamily\scriptsize] at (261,35) {Q/K/V; OPT also\\out, FC1, FC2};
+\node[align=center,font=\sffamily\tiny] at (284,157) {Local gradient scores\\Position calibration\\Global max scaling};
+\draw[<->,blue!65!black,thick] (344,153) -- (374,153);
+\node[font=\sffamily\tiny,fill=white,inner sep=0] at (359,140) {max};
+\end{scope}
+\end{tikzpicture}

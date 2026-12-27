@@ -1,0 +1,400 @@
+\documentclass[11pt]{article}
+\usepackage[review]{acl}
+\usepackage{fontspec}
+\usepackage{xeCJK}
+\setmainfont{texgyretermes-regular.otf}[
+  BoldFont=texgyretermes-bold.otf,
+  ItalicFont=texgyretermes-italic.otf,
+  BoldItalicFont=texgyretermes-bolditalic.otf
+]
+\setCJKmainfont{FandolSong-Regular.otf}[
+  BoldFont=FandolSong-Bold.otf,
+  ItalicFont=FandolKai-Regular.otf
+]
+\setCJKsansfont{FandolHei-Regular.otf}
+\usepackage{amsmath,amssymb,amsthm,graphicx,booktabs,placeins,tikz,algpseudocode}
+\newtheorem{theorem}{定理}
+\newtheorem{lemma}{引理}
+ \title{FedMATRIX-LoRA：每个客户端应更新哪些投影？}
+\author{Anonymous}
+\begin{document}
+\maketitle
+\begin{abstract}
+在联邦语言模型微调中，显存受限的客户端只能更新部分低秩适配器。选择完整的 Transformer 块会将查询、键和值投影绑定在一起。我们研究在固定秩下独立选择这些投影能带来什么收益。FedMATRIX-LoRA 利用本地梯度对投影评分，并为每个客户端构建可行子集。服务器在轮次预算和时延约束下联合选择客户端与子集。在三个种子的 QNLI 研究中，在相同预算上限下，独立分配的末轮验证准确率比整块分配高 12.60 个百分点。两种策略下的客户端参与次数也不同。在 SST-2 上，更换评分来源或移除位置校准对平均末轮准确率的影响不超过 0.20 个百分点。在三个任务中，累计成本相近时，联合选择比随机可行调度缩短了建模时间。
+\end{abstract}
+\section{引言}
+各机构可通过联邦学习在不汇集样本的情况下共同适配语言模型 \citep{mcmahan2017communication,kairouz2021advances}。但每个参与方仍须在设备显存允许的范围内训练，并在服务器同步前返回更新。低秩适配（LoRA）冻结预训练权重，仅学习选定投影上的小型因子 \citep{hu2022lora}。如果缩减后的训练负载仍超出资源限制，客户端应该更新什么？
+
+降低秩能减少因子和优化器状态的大小，但未必能同比例减少反向传播需要保留的激活。Fed-HeLLo 根据客户端资源和服务器端的重要性估计分配可训练层 \citep{zhang2025fedhello}。这改变了适配位置，却仍将选中层内的投影绑定在一起。
+
+在十二个秩为八的适配器预算下，客户端可以更新四个 Transformer 块中的查询、键和值投影，也可以更新全部十二个块中的值投影。当投影维度相同时，两种方案训练的适配器参数量相同，但更新位置分布迥异。独立选择这些投影能带来多少收益？
+
+在 QNLI 的 80 轮对比中，独立选择与整块选择的平均末轮验证准确率分别为 76.07\% 和 63.47\%。差异既涉及位置也涉及参与机会：只能负担两个投影而不能负担三个的客户端，仅在第一种规则下有机会参与。
+
+哪些投影值得占用名额取决于本地数据。即使起始参数相同，两个客户端也可能对同一查询投影给出不同优先级。即便意见一致，较早位置的更新也可能超出其中一个客户端的显存限制。因此，先选客户端再分配适配器，可能在服务器看到有价值的组合前就排除了它们。
+
+本文有两项贡献。第一，在共同预算下比较分配规则，研究绑定投影的代价，并区分多轮结果和固定客户端诊断。第二，提出 FedMATRIX-LoRA，将本地梯度评分转化为可行投影集合，在共享预算和同步截止时间约束下联合选择客户端与集合。
+
+\section{相关工作}
+\paragraph{选择什么？} 自适应秩分配在权重之间分配容量 \citep{fm_adalora2023}，梯度掩码则选择可训练参数 \citep{fm_fish2021}。我们固定秩，在每个选定投影上选择一对完整因子，从而将位置决策与秩决策区分开。
+
+\paragraph{谁来决定？} 联邦适配可以改变秩，也可以将秩与量化联合调整 \citep{cho2024hetlora,gao2025fah}。服务器排序可以适应不同设备容量，却未必能区分各客户端对投影的评价。我们使用实际训练该投影的客户端的损失，无需在服务器端准备代表性样本。
+
+\paragraph{哪些决策相互影响？} 既有研究在集中微调时选择适配器 \citep{veprikov2026weightlora}，或在联邦训练中冻结趋于稳定的矩阵 \citep{wang2026iflora}。Fed-pilot \citep{fm_fedpilot2025} 在各客户端显存限制下优化按块索引的分配。我们允许同一客户端对同一块内的两个投影作出不同决策。随后，服务器在共享预算和轮次截止时间下联合选择可行客户端配置。GMFL 在全局冻结层 \citep{huang2026gmfl}，FSLoRA 则更新因子内部的子矩阵 \citep{fang2026fslora}。本文即使在同一块内，各因子对的贡献客户端也可以不同。
+
+\section{每个客户端应更新哪些投影？}
+对每个冻结投影 $W_j$，选择目标 $j$ 即训练 $W_j+B_jA_j$ 中内部维度为 $r$ 的因子 $A_j,B_j$。令 $G_b$ 为块 $b$ 中查询、键和值（Q/K/V）投影的索引集。整层策略要求所选集合 $S$ 满足 $S\cap G_b\in\{\emptyset,G_b\}$。独立选择取消此约束。在 $|S|=12$ 时，图~\ref{fig:place} 中两种示例都可选。
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{placement.pdf}
+\caption{左：两种示意掩码，每行为一个块。右：QNLI 多轮调度在 500 个验证样本上的末轮准确率，显示三个种子的均值和样本标准差。示意图不代表固定 V 基线的实测结果。}
+\label{fig:place}
+\end{figure}
+
+QNLI 实验采用共享累计上限，而非每个客户端十二个名额。独立选择中 V 占所选名额的 95.83\%，整块选择中则占三分之一。独立选择还将名额分配给更多次客户端参与，每次使用的名额更少。这引出两个问题：本地梯度能否识别有用的更新？多个客户端同时请求名额时，服务器应如何分配？
+
+\section{FedMATRIX-LoRA}
+\begin{figure*}[t]
+\centering\input{architecture}
+\caption{从本地梯度评分到联合分配。客户端先报告评分最大值，再按共同尺度构建菜单。服务器对每个返回的因子按其贡献者取平均。}
+\end{figure*}
+\subsection{本地重要性评分}
+各客户端从相同的全局适配器出发，但本地样本可能使同一投影产生不同的损失梯度。因此，我们使用将要更新该投影的客户端的一个小批次进行评分。评分反映客户端偏好的更新，显存限制决定它能训练哪些组合，而共享轮次预算将不同客户端的选择联系起来。
+
+令 $\theta$ 包含适配器和共享任务模块。对 $N$ 个客户端，经验目标为 $F(\theta)=N^{-1}\sum_i F_i(\theta)$，其中 $F_i$ 为本地样本上的平均损失。刷新时，客户端 $i$ 在当前全局状态下，用平均损失为 $f_i$ 的一个批次评估全部 $L$ 个候选。按候选顺序定义
+\begin{align}
+h_{ij}&=\nabla_{(A_j,B_j)}f_i,\quad d_j=(j-1)/(L-1),\\
+s_{ij}&=(1+d_j)^\rho\|h_{ij}\|^2 .
+\end{align}
+批均损失的梯度平方是受 Fisher 启发的启发式指标，不是逐样本梯度平方的均值。位置校准使用候选序号，因此同一块内的投影也可以具有不同权重。
+\paragraph{分组的代价是什么？} 固定本地小批次损失 $f$，令 $h_j$ 为其关于投影 $j$ 的 LoRA 因子的梯度，$w_j=(1+d_j)^\rho$。对可行子集 $S$ 定义 $U(S)=\sum_{j\in S}w_j\|h_j\|^2$。对 LoRA 因子扰动 $u$ 和 $t>0$ 配方可得
+\begin{equation}
+\begin{aligned}
+\max_{u:\,u_{S^c}=0}\
+ &\sum_{j\in S}\left(-h_j^\top u_j
+ -\frac{\|u_j\|^2}{2t w_j}\right)\\
+ &=\frac{t}{2}U(S).
+\end{aligned}
+\end{equation}
+最优扰动在 $S$ 上为 $u_j=-t w_jh_j$。令 $S_m,S_g$ 分别在相同资源限制和相同数量下最大化独立选择和分组选择的 $U$。每个分组选择也满足独立选择的约束，故 $U(S_m)\ge U(S_g)$。若独立选择允许将 $S_g$ 内某个投影换成集合外评分更高的投影，则严格大于。该比较针对局部二次模型，实际选择通过训练后的留出损失评估。
+该模型中的评分具有可加性。实际更新采用 AdamW \citep{loshchilov2019adamw}，上述比较不能确定其验证准确率的排序。附录~\ref{app:dp} 给出同批次余项界。
+
+\subsection{可行配置}
+服务器收集各客户端最大值并广播 $G=\max_{i,j}s_{ij}$；若最大值不超过 $10^{-9}$，则令 $G=1$。基础评分规则的配置效用为
+\begin{equation}
+V_i(S)=\sum_{j\in S}v_{ij},\quad v_{ij}=1+9s_{ij}/G.
+\end{equation}
+该仿射变换在固定数量下保持排序，但在数量不同时会奖励额外名额。参考实现立即计算缺失的画像，否则在奇数轮刷新。
+
+令 $c=|S|$ 表示秩八矩阵成本。对非空选择，显存与时延模型为
+\begin{align}
+M_i(S)&=M_i^0+q_i c+\sum_{j=\min S}^L a_{ij},\\
+T_i(S)&=c(p_i+2b_i/B_i).
+\end{align}
+其中 $M_i^0$ 是固定显存，$q_i$ 为每个目标的参数和优化器显存，$a_{ij}$ 为保留的激活显存。首个更新位置越早，反向路径越长。第二式按每个目标计入计算时间 $p_i$，以及带宽 $B_i$ 下每个方向 $b_i$ 字节的往返传输时间。计数近似适用于可比投影，仅秩相同不能使不同形状的矩阵开销相等。
+
+给定显存容量 $m_i$、截止时间 $D$ 和正整数数量上下界 $\ell_i,u_i$，可行集合族为
+\begin{equation}
+\begin{split}
+\mathcal F_i=\{\emptyset\}\cup\{&S\subseteq[L]:\ \ell_i\le |S|\le u_i,\\
+&M_i(S)\le m_i,\ T_i(S)\le D\}.
+\end{split}
+\end{equation}
+非活跃客户端的成本、效用和时延均为零。客户端对每个数量搜索可行的最早索引并保留最佳子集。以它替换其他同规模可行子集不会降低效用或改变建模时延。
+
+\subsection{服务器协调}
+第 $k$ 轮，服务器在预算 $C^k$ 下从每份菜单中选择一项，包括不参与选项：
+\begin{equation}
+\begin{aligned}
+\max_{S_i\in\mathcal F_i,\tau}\quad &\sum_i V_i(S_i)-\lambda\tau\\
+\text{s.t.}\quad &\sum_i |S_i|\le C^k,\quad 0\le\tau\le D,\\
+&T_i(S_i)\le\tau\quad\forall i .
+\end{aligned}
+\end{equation}
+当 $\lambda>0$ 时，非空最优解的瓶颈时延由某个入选配置达到。因此，枚举所有菜单时延和零即可覆盖最优解：在各阈值下，通过多选背包选出预算内效用最高的组合。该论证针对完整枚举下的计数模型。同成本配置时延不同时须保留非支配方案。
+
+\subsection{训练与聚合}
+联邦训练时客户端仅挂载分配到的适配器。画像与全局评估使用完整适配器。令 $\mathcal U_j$ 包含返回目标 $j$ 的客户端。对 $X\in\{A,B\}$ 和非空 $\mathcal U_j$，
+\begin{equation}
+X_j^{k+1}=|\mathcal U_j|^{-1}\sum_{i\in\mathcal U_j}X_{ij}^{k+1}.
+\end{equation}
+未返回的因子保持原状态。共享任务参数按贡献者取平均。分别平均两个因子不同于平均其乘积。附录~\ref{sec:fm-convergence} 将选择性更新与覆盖及偏差联系起来。
+
+\section{实验}
+\subsection{实验协议}
+我们考察四项 GLUE 任务 \citep{wang2019glue}：MNLI 推理 \citep{williams2018mnli}、源自 SQuAD 的 QNLI 问题蕴含 \citep{rajpurkar2016squad}、QQP 复述识别 \citep{quora2017pairs} 和 SST-2 情感分类 \citep{socher2013sst}。SAMSum 用于对话摘要 \citep{gliwa2019samsum}。表~\ref{setup} 区分原始运行与配对对照。
+\begin{table*}[t]\centering\small
+\begin{tabular}{llllrr}
+\toprule
+任务 & 主干 & 划分 & 轮数 & 上限 & 评估规模 \\
+\midrule
+MNLI & DeBERTa-v3-large & IID / D1 & 50 / 60 & 9500 & 500 \\
+QQP & DeBERTa-v3-large & IID / D1 & 50 & 9500 & 500 \\
+QNLI & RoBERTa-base & IID / D1 & 80 & 4800 / 7200 & 500 \\
+SST-2 & RoBERTa-base & IID / D1 & 80 & 7200 & 500 \\
+SAMSum & OPT-1.3B & IID / M / S & 40 & 10000 & $\le 8$ 批次 \\
+QNLI 对照 & RoBERTa-base & D1 & 80 & 4800 & 500 \\
+\bottomrule\end{tabular}
+\caption{十客户端参考协议。D1 表示狄利克雷浓度 1.0；M、S 表示轻度、重度长度偏斜。上限按累计矩阵等价数计。评估规模描述加载器设置，并非经核对的历史样本 ID。}
+\label{setup}\end{table*}
+
+我们分别报告验证准确率和 ROUGE-L \citep{lin2004rouge}。末值指日志最后记录的值，而非最佳检查点。配对研究在私有数据池外预留 256 个训练样本，并在验证集前 500 个样本上评估。我们报告种子 2024、2025、2026 的均值。
+
+\subsection{预算上限下的任务表现如何？}
+表~\ref{nlp} 报告描述性末值。例如，SST-2 IID 与均匀分配持平。在 SAMSum 上，方向随划分而变化：所提分配在 IID 上领先，在两种长度偏斜下均落后于记录中最高的对照。这些比较针对名义上限下的不同分配策略，并不意味着实际工作量相等。
+\begin{table*}[t]\centering
+\begin{tabular}{lllr rr}
+\toprule
+任务 & 划分 & 最高对照 & 对照值 & FedMATRIX & 差值 \\
+\midrule
+\csname @@input\endcsname summary.tex 
+\bottomrule\end{tabular}
+\caption{单次运行末值：GLUE 为准确率百分点，SAMSum 为 $100\times$ROUGE-L。有记录时参考种子为 2024。对照排除代理样本可能重叠的方法。HET 和 FAH 为机制变体。MS 为内部启发式。MNLI D1 在存档中标为消融。}
+\label{nlp}\end{table*}
+
+历史服务器代理加载器从评估数据源开头取样。由于缺少逐次样本标识或可恢复的检查点，我们将该方法排除在对照列之外，不推断达标时间节省率。机制比较采用配对研究。
+
+对照包括采用共同适配策略或均匀选取目标的等份额分配、深层组启发式以及容量适配。在每个任务和划分内分别取这些对照的最大末行值。附表保留所有方法，并单列运行内峰值。峰值可能出现在末轮之前，因此峰值差与末值差回答的是不同问题。
+
+\subsection{解除投影绑定改变了什么？}
+在 QNLI 上，两种变体均使用本地评分、秩八、相同优化器及资源限制。Layer-Level 仅允许完整 Q/K/V 组，并非复现 Fed-pilot。平均末轮准确率分别为 $76.07\pm0.92$ 与 $63.47\pm0.81$（样本标准差，百分点）。三组配对差值均为正。
+
+独立策略使用 4,799 个名额，整层策略使用 4,800 个，但平均客户端参与次数分别为 723.33 和 595。因此，12.60 个百分点的差距反映可行选择改变并重新调度的效果，而非固定客户端时相对仅选 V 的优势。六次运行的每一轮中，十个客户端都拥有候选配置。因此，整层策略既未出现空菜单，也未留下大量未用预算。整层和独立选择每次参与平均使用的投影数分别为 8.15 和 6.64。
+
+在 SST-2 上，本地评分的平均末轮准确率比共享训练代理评分高 0.13 个百分点，移除校准后下降 0.20 个百分点。独立视觉诊断中，校准排序与实际收益相关（$r_s=0.760$），但仅统计 V 数也有竞争力（$0.748$；附录~\ref{vision}）。
+
+\subsection{协调调度节省了什么？}
+我们用随机客户端顺序和随机可行菜单选择替代联合优化。同种子下首轮菜单一致，后续菜单随各自轨迹变化。表~\ref{sched} 使用独立的一组运行。轮次成本对选中数量求和，而同步需要等待最慢的入选客户端。因此，将相同总量分配给不同客户端，可以在成本不变的情况下大幅改变建模时长。
+\begin{table}[t]\centering\small
+\begin{tabular}{@{}lrrr@{}}\toprule
+任务 & 成本 & 末值 (\%) & 时间 (秒) \\
+\midrule
+QNLI & 4799/4799 & 76.87/76.13 & 1199/3246 \\
+SST-2 & 7200/7200 & 90.47/90.40 & 1381/3659 \\
+QQP & 9500/9389 & 79.13/77.87 & 1517/3854 \\
+\bottomrule\end{tabular}
+\caption{D1 上的联合/随机调度。三个种子的均值，成本与建模秒数取整。随机调度在 QNLI 和 SST-2 上的峰值准确率更高。}
+\label{sched}\end{table}
+成本相近时，相对随机调度，联合调度将累计建模时间缩短了 60.6--63.1\%，平均末轮准确率高 0.07--1.27 个百分点。主要收益体现为建模同步时间减少，并非实测墙钟加速。
+
+\FloatBarrier
+\section{结论}
+在 QNLI 上，解除投影绑定同时改变了位置选择和参与情况。当客户端共享预算但受到不同的显存和时延约束时，联合协调具有价值。固定仅选值投影的规则能取得多少收益仍是开放问题。
+\section*{局限性}
+主网格为单次运行，部分种子来源记录不完整。对照覆盖三个种子、固定秩及有限的任务和主干。显存约束针对训练而非画像峰值。矩阵成本不计画像及共享头；建模时间不衡量端到端执行。原始样本留在本地，但评分与更新可能泄露信息。本文不提供形式化隐私保证。
+\bibliography{fedmatrix_acl}
+\appendix
+\section{选择与协调}\label{app:dp}
+\paragraph{同批次改进。} 假设固定其他参数时，$f$ 沿两条假想更新线段均为 $\beta$ 光滑。令 $D(S)=f(\theta)-f(\theta+u_S)$，$R(S)=\sum_{j\in S}w_j^2\|h_j\|^2$。沿各线段对梯度积分可得
+\[
+|D(S)-tU(S)|\le \tfrac{\beta t^2}{2}R(S).
+\]
+从独立选择的下界减去组选择的上界可得
+\begin{align*}
+D(S_m)-D(S_g)&\ge t[U(S_m)-U(S_g)]\\
+&-\tfrac{\beta t^2}2[R(S_m)+R(S_g)].
+\end{align*}
+当差值和分母为正且 $0<t<2[U(S_m)-U(S_g)]/\{\beta[R(S_m)+R(S_g)]\}$ 时改进严格为正。这里使用未归一化评分，不比较多步 AdamW。
+
+\paragraph{递推。} 省略客户端下标。令 $Q_e(t)$ 为从后缀 $e,\ldots,L$ 中恰选 $t$ 个目标的最大效用。令 $Q_e(0)=0$，不可达状态取 $-\infty$。跳过或选择 $e$ 得
+\begin{align*}
+Q_e(t)&=\max\{Q_{e+1}(t),v_e+Q_{e+1}(t-1)\},\\
+\Phi_e(c)&=v_e+Q_{e+1}(c-1).
+\end{align*}
+对每个数量，在可行首索引中最大化 $\Phi_e(c)$。令 $K_i(d)$ 包含时延至多为 $d$ 的保留项及不参与项。从 $H_0(w)=0$ 开始递推
+\[
+H_i(w)=\max_{\substack{S\in K_i(d)\\ |S|\le w}}
+\{H_{i-1}(w-|S|)+V_i(S)\}.
+\]
+最后一次选择为前面的客户端留下式中的剩余容量，归纳即得该阈值下的最优值。若最大数量为 $u$，阈值数为 $J$，每份菜单至多 $P$ 项，则客户端和服务器的工作量分别为 $O(Lu)$ 和 $O(JNC^kP)$。
+\begin{figure}[t]\small
+\begin{algorithmic}[1]
+\State 刷新缺失或到期的本地评分。
+\State 收集最大值，广播全局尺度。
+\State 用 $Q,\Phi$ 构建可行菜单。
+\For{每个不同时延 $d$，包括零}
+\State 计算 $H_N(C^k)-\lambda d$，保存迄今最优分配。
+\EndFor
+\State 训练分配的适配器和共享模块。
+\State 对每个返回参数按贡献者取平均。
+\end{algorithmic}
+\caption{算法 1：一轮通信。}
+\end{figure}
+\section{按矩阵聚合的收敛性}
+\label{sec:fm-convergence}
+我们分析按矩阵聚合规则所产生的有效更新。在此分析中，$\theta$ 包含 LoRA 参数及联合训练的共享任务模块。令 $P^k$ 表示到第 $k$ 轮所选更新参数块上的投影，即参与客户端所选位置与共同训练模块的并集。对于公共的正轮次尺度 $\gamma$，将实际聚合方向定义为 $a_{\mathrm{eff}}^k=(\theta^k-\theta^{k+1})/\gamma$。以当前模型、画像信息和已选配置为条件，记这些信息为 $\mathcal H_k$，并定义
+\begin{align}
+ b^k&=\mathbb E[a_{\mathrm{eff}}^k\mid\mathcal H_k]-P^k\nabla F(\theta^k),\\
+ \xi^k&=a_{\mathrm{eff}}^k-\mathbb E[a_{\mathrm{eff}}^k\mid\mathcal H_k].
+\end{align}
+因此 $\mathbb E[\xi^k\mid\mathcal H_k]=0$，更新可写为
+\begin{equation}
+ \theta^{k+1}=\theta^k-\gamma\bigl(P^k\nabla F(\theta^k)+b^k+\xi^k\bigr).
+\end{equation}
+偏差 $b^k$ 涵盖选择性聚合的影响，以及本地优化器更新与所选全局梯度之间的差异。这种表示并未将实验使用的 AdamW 优化器替换为 SGD。
+
+\noindent\textbf{假设。}
+假设 $F$ 在相关更新线段上具有 $\beta$-光滑性，并以 $F_{\inf}$ 为下界。假设有效更新误差满足
+\begin{equation}
+ \mathbb E\|b^k\|^2\le B_{\mathrm{upd}}^2,\qquad
+ \mathbb E\|\xi^k\|^2\le S_{\mathrm{upd}}^2.
+\end{equation}
+此外，假设存在有效矩阵覆盖：对于某个 $0<\alpha_{\mathrm{cov}}\le1$ 和 $\varepsilon_{\mathrm{cov},k}\ge0$，
+\begin{equation}
+ \mathbb E\|P^k\nabla F(\theta^k)\|^2
+ \ge\alpha_{\mathrm{cov}}\mathbb E\|\nabla F(\theta^k)\|^2
+       -\varepsilon_{\mathrm{cov},k}.
+\end{equation}
+这一条件量化了所选参数块覆盖的全局梯度能量。
+
+\begin{theorem}[期望驻点性]
+\label{thm:fm-stationarity}
+在上述假设下，对于 $0<\gamma\le1/\beta$ 和 $K$ 轮，有
+\begin{align}
+ &\frac1K\sum_{k=0}^{K-1}\mathbb E\|\nabla F(\theta^k)\|^2
+ \nonumber\\
+ &\le\frac{2D_0}{\alpha_{\mathrm{cov}}\gamma K}\\
+ &+\frac{B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2
+              +\bar\varepsilon_{\mathrm{cov}}}{\alpha_{\mathrm{cov}}},\nonumber
+\end{align}
+其中，对于固定的初始化，$D_0=F(\theta^0)-F_{\inf}$，且
+$\bar\varepsilon_{\mathrm{cov}}=K^{-1}\sum_k\varepsilon_{\mathrm{cov},k}$。
+\end{theorem}
+
+
+客户端选择的贡献可以进一步明确。令 $n_j=|\mathcal U_j|>0$、$g_{i,j}=\nabla_jF_i(\theta)$、$g_j=N^{-1}\sum_i g_{i,j}$，以及 $\zeta_j^2=N^{-1}\sum_i\|g_{i,j}-g_j\|^2$。
+\begin{lemma}[按矩阵选择的偏差]
+\label{lem:fm-selection-bias}
+对于任意更新客户端集合 $\mathcal U_j$，
+\begin{equation}
+ \left\|\frac1{n_j}\sum_{i\in\mathcal U_j}g_{i,j}-g_j\right\|^2
+ \le\left(\frac N{n_j}-1\right)\zeta_j^2.
+\end{equation}
+\end{lemma}
+该界将聚合偏差与每个目标矩阵的参与程度和梯度异构性联系起来。证明见附录~\ref{app:fm-convergence}。
+
+
+
+
+\section{按矩阵聚合的证明}
+\label{app:fm-convergence}
+\begin{proof}[定理~\ref{thm:fm-stationarity} 的证明]
+以 $\mathcal H_k$ 为条件，令 $a=P^k\nabla F(\theta^k)$，且
+$\bar a=\mathbb E[a_{\mathrm{eff}}^k\mid\mathcal H_k]=a+b^k$。
+由于更新仅作用于 $P^k$ 所选的参数块，光滑性给出
+\begin{align}
+ &\mathbb E[F(\theta^{k+1})\mid\mathcal H_k]
+ \nonumber\\
+ &\le F(\theta^k)-\gamma\langle a,\bar a\rangle\\
+ &+\frac{\beta\gamma^2}{2}
+ \left(\|\bar a\|^2+\mathbb E[\|\xi^k\|^2\mid\mathcal H_k]\right).\nonumber
+\end{align}
+利用 $2\langle a,\bar a\rangle=\|a\|^2+\|\bar a\|^2-\|b^k\|^2$，并由
+$\gamma\le1/\beta$ 舍去非正项
+$-\gamma(1-\beta\gamma)\|\bar a\|^2/2$。取全期望可得
+\begin{align}
+ \mathbb E F(\theta^{k+1})\le{}&\mathbb E F(\theta^k)
+ -\frac\gamma2\mathbb E\|P^k\nabla F(\theta^k)\|^2\\
+ &+\frac\gamma2B_{\mathrm{upd}}^2
+ +\frac{\beta\gamma^2}{2}S_{\mathrm{upd}}^2.\nonumber
+\end{align}
+对 $k$ 求和后，损失项望远镜相消。由 $F$ 的下界得到
+\begin{equation}
+ \frac1K\sum_k\mathbb E\|P^k\nabla F(\theta^k)\|^2
+ \le\tfrac{2D_0}{\gamma K}+B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2.
+\end{equation}
+再应用覆盖条件，并除以 $\alpha_{\mathrm{cov}}$。
+\end{proof}
+
+\begin{proof}[引理~\ref{lem:fm-selection-bias} 的证明]
+令 $d_i=g_{i,j}-g_j$，$w_i=\mathbf1\{i\in\mathcal U_j\}/n_j$。
+由于 $\sum_i d_i=0$，选择偏差等于 $\sum_i(w_i-1/N)d_i$。
+Cauchy--Schwarz 不等式给出
+\begin{align}
+ &\left\|\sum_i(w_i-1/N)d_i\right\|^2\nonumber\\
+ &\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
+ &=(1/n_j-1/N)N\zeta_j^2,
+\end{align}
+即所需界。对于完整的有效偏差，令其余本地更新差异为 $r=b-s$；当没有客户端更新某参数块时，令相应的选择偏差块为零。于是 $\|b\|^2\le2\|s\|^2+2\|r\|^2$。后一项包含本地漂移、优化器效应和任何本地模型不匹配；仅凭选择偏差引理无法约束它。
+\end{proof}
+
+
+
+\section{协议与末值}
+参考实现使用 RoBERTa-base \citep{liu2019roberta}、DeBERTa-v3-large \citep{he2023debertav3} 和 OPT-1.3B \citep{zhang2022opt}。配对语言对照使用 AdamW，学习率 $10^{-5}$、批大小 16、一个本地轮次内至多 50 步、$\lambda=0.05$。位置指数以 1 为基础，句子对加 1.5，IID、中度或重度偏斜再分别加 0、1 或 2。建模客户端按 6:3:1 分配 40/25/15 GB，计算系数为 0.8--2 秒，带宽为 5--50 MB/s，截止时间为 200 秒。训练使用 A800 GPU。
+
+QNLI 对照在划分前预留代理池。Full 与 Layer-Level 在同一种子内共享数据划分，在训练选中适配器时同时训练分类头，并使用相同的评估加载器。SST-2 的代理对照仅使用预留训练数据评分。我们使用修正后的关闭校准运行，不使用无法核实校准是否关闭的历史记录。
+
+SAMSum 使用贪心解码，提示截断至 256 个词元，最多生成 64 个新词元。评估过程对预测与参考文本归一化，在至多八个批次上计算 ROUGE-L。优化器可包含适配器计数之外的嵌入和任务头。存档不能逐次确认其传输大小及权重绑定情况。
+
+Avg 为受预算限制的 FedAvg-LoRA，Uniform 均匀间隔选取目标。MS 优先选择深层组。LEGEND 随深度改变容量 \citep{liu2025legend}。HET、FAH 分别调整秩及建模量化与秩 \citep{cho2024hetlora,gao2025fah}，不能据此认定实际执行了低比特计算。HeLLo 表示代理评分的层基线。历史 QQP 和 IID SAMSum 的种子记录不完整。CIFAR-100 使用 ViT-base，180 轮，IID 与 D1 的预算上限为 7,200，D.1（浓度 0.1）为 12,000。
+\begin{table}[!htbp]\centering\small
+\begin{tabular}{lcc}\toprule
+策略 & 末值 & 峰值 \\
+\midrule
+Full & $90.60\pm0.72$ & $90.87\pm0.50$\\
+Server-Proxy & $90.47\pm0.81$ & $90.80\pm0.87$\\
+No-Depth & $90.40\pm0.53$ & $90.67\pm0.64$\\
+Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$\\
+\bottomrule\end{tabular}
+\caption{SST-2 D1，预算上限 7,200，准确率（\%）为三个种子的均值与样本标准差。历史层级对照和修正后的校准比较分列。}
+\end{table}
+
+\section{CIFAR-100 上的本地评分}\label{vision}
+在 CIFAR-100 和 ViT-base \citep{krizhevsky2009cifar,dosovitskiy2021vit} 上，每对使用相同本地评分及十二个秩八投影。未选适配器保留前向但冻结。在 90 个客户端、种子、划分与检查点组合中，独立掩码有 90 对得分更高，20 步后 82 对留出损失下降更多。18 个种子级均值均为正。每个独立掩码的 V 数和覆盖块数均相同（均值 10.02，整组为四）。尽管参数量相同，建模显存平均多 0.71 GB。
+\begin{table}[!htbp]\centering\small
+\begin{tabular}{llc}\toprule
+划分 & 状态 & 本地收益差 \\
+\midrule
+IID & Initial & $+0.00219\pm0.00140$ \\
+IID & Warm-up & $+0.00669\pm0.00319$ \\
+Dir. $1.0$ & Initial & $+0.01328\pm0.00211$ \\
+Dir. $1.0$ & Warm-up & $+0.01411\pm0.00179$ \\
+Dir. $0.1$ & Initial & $+0.13752\pm0.01708$ \\
+Dir. $0.1$ & Warm-up & $+0.03412\pm0.00757$ \\
+\bottomrule\end{tabular}
+\caption{本地矩阵减整层的损失下降差。先对每个种子的五个客户端平均，再报告三个种子的均值与样本标准差。}
+\end{table}
+\begin{table}[!htbp]\centering\small
+\begin{tabular}{lrrr}\toprule
+候选池 & 原始 & 校准 & V 数 \\
+\midrule
+D0.1 I & 0.8853 & 0.7716 & 0.9014 \\
+D0.1 W & 0.8009 & 0.8765 & 0.8181 \\
+D1.0 I & 0.7921 & 0.8415 & 0.8601 \\
+D1.0 W & 0.5562 & 0.6643 & 0.6022 \\
+IID I & 0.6876 & 0.7464 & 0.6915 \\
+IID W & 0.5949 & 0.6569 & 0.6161 \\
+\midrule
+全部 (1080) & .720 & .760 & .748 \\
+随机 (842) & .509 & .589 & .554 \\
+\bottomrule\end{tabular}
+\caption{CIFAR-100/ViT 配置排序与验证损失下降的平均 Spearman 相关系数。I、W 分别表示初始化和暖启动。}
+\end{table}
+每个客户端和状态对十二个配置排序，并列取平均秩，对客户端、种子与设置等权平均相关系数。随机子集每组含 8--11 项。完整池与选择研究共享 90 个掩码及结果。在 V 数相同而收益不同的 740 个相互依赖随机配对中，并列计半分，原始梯度、校准和平均块深度更大的判断宏平均准确率分别为 55.3\%、62.3\% 和 67.3\%。这些事后诊断无法区分 V 数与覆盖的影响。
+\section{完整结果与轨迹}
+\begin{table*}[!tp]\centering\small
+\begin{tabular}{llrrrrrrrr}\toprule
+任务 & 划分 & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
+\midrule\csname @@input\endcsname final.tex \bottomrule\end{tabular}
+\caption{存档中的末值。FM 为本文存档列。分类为准确率百分数，摘要为 100 倍 ROUGE-L。HeLLo 仅供记录。}\end{table*}
+\begin{table*}[!tp]\centering\small
+\begin{tabular}{llrrrrrrrr}\toprule
+任务 & 划分 & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
+\midrule\csname @@input\endcsname best.tex \bottomrule\end{tabular}
+\caption{存档中的峰值。FM 为本文存档列。分类为准确率百分数，摘要为 100 倍 ROUGE-L。HeLLo 仅供记录。}\end{table*}
+\begin{table*}[!tp]\centering\small
+\begin{tabular}{lrrrrrr}\toprule
+策略 & 成本 & 参与次数 & 每次名额 & V (\%) & 末值 & 峰值 \\
+\midrule\csname @@input\endcsname qnli.tex \bottomrule\end{tabular}
+\caption{QNLI D1 粒度对照：实际成本、客户端参与次数、每次选择数量、V 占比和验证准确率百分数的种子均值。}
+\end{table*}
+\begin{table*}[!tp]\centering\small
+\begin{tabular}{llrrrrr}\toprule
+任务 & 种子 & 策略 & 末值 & 峰值 & 成本 & 建模秒数 \\
+\midrule\csname @@input\endcsname seeds.tex \bottomrule\end{tabular}
+\caption{调度对照，准确率以百分数表示。QNLI 和 SST-2 运行 80 轮，QQP 运行 50 轮。Full 为联合优化。}
+\end{table*}
+\begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig4_vision_curves.pdf}\caption{CIFAR-100：存档准确率与累计预算（上）、建模时间（下）的关系。}\end{figure*}
+\begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig5_nli_curves.pdf}\caption{MNLI, QNLI：存档准确率与累计预算（上）、建模时间（下）的关系。}\end{figure*}
+\begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig6_other_glue_curves.pdf}\caption{QQP, SST-2：存档准确率与累计预算（上）、建模时间（下）的关系。}\end{figure*}
+\end{document}

@@ -1,0 +1,40 @@
+Paired units / positive differences / seed means above zero: 90 82 18
+Matrix mean V count 10.0222, mean blocks 10.0222. Layer gives 4 of each.
+Cases where V count equals blocks covered: 90
+Positive score gaps: 90 Median fractional score loss from grouping 31.45%
+Mean modeled memory difference +0.7125 GB
+Recorded train_seconds median paired relative difference +20.18%
+Timing is descriptive only. Training order and GPU synchronization were not controlled for timing.
+Matrix masks with identical recorded gain in ranking data: 90
+dirichlet:0.1 early matrix minus layer +0.13752 +/- 0.01708
+dirichlet:0.1 middle matrix minus layer +0.03412 +/- 0.00757
+dirichlet:1.0 early matrix minus layer +0.01328 +/- 0.00211
+dirichlet:1.0 middle matrix minus layer +0.01411 +/- 0.00179
+iid early matrix minus layer +0.00219 +/- 0.00140
+iid middle matrix minus layer +0.00669 +/- 0.00319
+All configurations rows=1080 range per unit=12..12
+partition state pred_local_raw pred_local_depth V_count
+dirichlet:0.1 early 0.8853+/-0.0279 0.7716+/-0.0280 0.9014+/-0.0289
+dirichlet:0.1 middle 0.8009+/-0.0227 0.8765+/-0.0359 0.8181+/-0.0227
+dirichlet:1.0 early 0.7921+/-0.0117 0.8415+/-0.0417 0.8601+/-0.0127
+dirichlet:1.0 middle 0.5562+/-0.1409 0.6643+/-0.1362 0.6022+/-0.1428
+iid early 0.6876+/-0.1138 0.7464+/-0.0672 0.6915+/-0.0818
+iid middle 0.5949+/-0.0939 0.6569+/-0.0702 0.6161+/-0.1167
+Macro mean 0.719503 0.759518 0.748246
+Same-V pairs (dependent): 785
+pred_local_raw macro accuracy 54.3258%
+pred_local_depth macro accuracy 61.5202%
+physical_block_sum macro accuracy 66.8083%
+Random subset rows=842 range per unit=8..11
+partition state pred_local_raw pred_local_depth V_count
+dirichlet:0.1 early 0.7763+/-0.0730 0.5379+/-0.0722 0.8090+/-0.0651
+dirichlet:0.1 middle 0.5618+/-0.0511 0.7354+/-0.1120 0.5915+/-0.1192
+dirichlet:1.0 early 0.6185+/-0.0711 0.7230+/-0.0607 0.7282+/-0.0422
+dirichlet:1.0 middle 0.2309+/-0.1377 0.4626+/-0.1797 0.3104+/-0.1689
+iid early 0.4832+/-0.2107 0.5788+/-0.1144 0.4798+/-0.1167
+iid middle 0.3811+/-0.1042 0.4978+/-0.0712 0.4075+/-0.2744
+Macro mean 0.508627 0.589259 0.554417
+Same-V pairs (dependent): 740
+pred_local_raw macro accuracy 55.3280%
+pred_local_depth macro accuracy 62.2681%
+physical_block_sum macro accuracy 67.2743%
