@@ -50,6 +50,9 @@ for kind in ('final','best'):
             print(task,dist,group[7]['rounds'],group[7]['actual_cost'],group[7]['seed'],group[7]['raw_result_path'].split('/')[-1])
             summary.append([task,dist,short[j],f'{v[j]:.2f}',f'{v[7]:.2f}',f'{v[7]-v[j]:+.2f}'])
     tex(kind,lines)
+summary = sorted((r for r in summary if r[:2]!=['MNLI','D1']),key=lambda r:r[0]=='SAMSum')
+assert [float(r[-1]) for r in summary[:7]]==[4.2,3.8,6.2,1.4,1.8,1.2,0.]
+summary[7][0]=r'\midrule '+summary[7][0]
 tex('summary',summary)
 ledger=[]
 for path in sorted(Path('evaluation_results/qnli').glob('SCORE_ABL_MULTI_20261102_QNLI_D1_B4800_R80_*_seed*/metadata.json')):
@@ -76,19 +79,4 @@ schedule=rows('paper_assets/05_figures/scheduler_ablation_20261115/run_ledger.cs
 tex('seeds',[[r['dataset'].upper(),r['seed'],r['method'].split('-')[0]]+
     [f'{float(r[k])*scale:.2f}' for k,scale in [('final_accuracy',100),('best_accuracy',100),('consumed_budget',1),('modeled_elapsed_time',1)]]
     for r in schedule if not r['method'].startswith('Greedy')])
-plt.rcParams.update({'pdf.fonttype':42,'font.size':8})
-fig,(ax,b)=plt.subplots(1,2,figsize=(3.32,1.62),layout='constrained')
-for i in range(12):
-    for j in range(3):
-        for x,active in [(0,i%3==0),(4,j==2)]:
-            ax.scatter(x+j,i,s=12,marker='s',c='#21639b' if active else '#dee5eb')
-ax.set(xticks=[0,1,2,4,5,6],xticklabels=list('QKVQKV'),yticks=[],ylim=(11.6,-.6))
-ax.set_title('Illustrative',fontsize=8)
-ax.tick_params(length=0)
-for spine in ax.spines.values():spine.set_visible(False)
-for i,method in enumerate(('Full','Layer-Level')):
-    y=[r['final'] for r in ledger if r['method']==method]
-    b.errorbar(i,mean(y),yerr=stdev(y),fmt='o',capsize=3,color=['#21639b','#c06119'][i])
-b.set(xticks=[0,1],xticklabels=['Matrix','Layer'],xlim=(-.5,1.5),ylabel='Final acc. (%)')
-b.set_title('QNLI · 80 rounds',fontsize=8)
-fig.savefig(dest/'placement.pdf')
+subprocess.run(['python','scripts/acl_probe_review.py'],check=True)

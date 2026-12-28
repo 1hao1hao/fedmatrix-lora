@@ -9,7 +9,7 @@
 \begin{document}
 \maketitle
 \begin{abstract}
-In federated language model fine-tuning, clients with limited memory can update only a subset of low-rank adapters. Selecting entire Transformer blocks ties the choice of query, key, and value projections together. We ask what clients gain by selecting these projections independently at a fixed rank. FedMATRIX-LoRA scores projections from local gradients and constructs feasible subsets for each client. The server jointly selects clients and subsets under a round budget and a latency constraint. In a three-seed QNLI study, independent allocation improved final validation accuracy by 12.60 percentage points over block allocation at the same budget cap. The two policies also differed in how often clients participated. On SST-2, changing the scoring source or removing position calibration changed mean final accuracy by at most 0.20 points. Across three tasks, joint selection reduced modeled time relative to random feasible scheduling at similar cumulative costs.
+In federated language model fine-tuning, clients with limited memory can update only a subset of low-rank adapters. Selecting entire Transformer blocks ties the choice of query, key, and value projections together. We ask what clients gain by selecting these projections independently at a fixed rank. FedMATRIX-LoRA scores projections from local gradients and constructs feasible subsets for each client. The server jointly selects clients and subsets under a round budget and a latency constraint. In an 80-round QNLI study over three seeds, independent allocation improved final validation accuracy by 12.60 percentage points over block allocation at the same cumulative budget cap. On QNLI, independent allocation assigned 95.8\% of slots to value projections and averaged 723 client participations, compared with 595 for block allocation. On SST-2, changing the scoring source or removing position calibration changed mean final accuracy by at most 0.20 points. Across three tasks, joint selection reduced modeled time relative to random feasible scheduling at similar cumulative costs.
 \end{abstract}
 \section{Introduction}
 Organizations can jointly adapt a language model without pooling their examples through federated learning \citep{mcmahan2017communication,kairouz2021advances}. Yet each participant must still fit training into its own device memory and return an update before the server synchronizes. Low-rank adaptation (LoRA) freezes the pretrained weights and learns small factors at selected projections \citep{hu2022lora}. What should a client update when even this smaller training workload exceeds its resources?
@@ -29,22 +29,22 @@ We make two contributions. First, we study the cost of tying projections by comp
 
 \paragraph{Who decides?} Federated adaptation can vary rank or combine it with quantization \citep{cho2024hetlora,gao2025fah}. A server ranking can accommodate different device capacities without distinguishing how clients value a projection. We use the loss of the client that will train it, without requiring representative examples at the server.
 
-\paragraph{Which decisions interact?} Prior work selects adapters during centralized fine-tuning \citep{veprikov2026weightlora} or freezes stabilized matrices in federated training \citep{wang2026iflora}. Fed-pilot \citep{fm_fedpilot2025} optimizes a block-indexed allocation under each client's memory limit. We allow two projections in the same block to receive different decisions on the same client. The server then jointly selects feasible client configurations under a shared budget and a round deadline. GMFL freezes layers globally \citep{huang2026gmfl}, while FSLoRA updates submatrices within factors \citep{fang2026fslora}. Here, the clients contributing to each factor pair can differ even within a single block.
+\paragraph{Which decisions interact?} Prior work selects adapters during centralized fine-tuning \citep{veprikov2026weightlora} or freezes stabilized matrices in federated training \citep{wang2026iflora}. Fed-pilot \citep{fm_fedpilot2025} optimizes a block-indexed allocation under each client's memory limit. We allow two projections in the same block to receive different decisions on the same client. The server then jointly selects feasible client configurations under a shared budget and a round deadline. GMFL freezes layers globally \citep{huang2026gmfl}, while FSLoRA updates submatrices within factors \citep{fang2026fslora}. Here, the clients contributing to each factor pair can differ even within a single block. Our V-only control updates only V among the projections locally; FedLoVA updates both Q and V locally but shares only V \citep{khazaei2026fedlova}.
 
 \section{Which Projections Should a Client Update?}
 For each frozen projection $W_j$, selecting target $j$ trains factors $A_j,B_j$ of inner dimension $r$ in $W_j+B_jA_j$. For block $b$, let $G_b$ index its query, key and value (Q/K/V) projections. A layer policy requires $S\cap G_b\in\{\emptyset,G_b\}$ for the selected set $S$. Independent selection removes this constraint. With $|S|=12$, it permits both examples in Figure~\ref{fig:place}.
 \begin{figure}[t]
 \centering\includegraphics[width=\linewidth]{placement.pdf}
-\caption{Left: two illustrative masks (rows are blocks). Right: QNLI multi-round scheduling, final accuracy on 500 validation examples, mean and sample SD over three seeds. Neither illustration represents a measured fixed-V baseline.}
+\caption{Left: illustrative masks, one row per block. Right: paired QNLI differences in held-out cross-entropy reduction after 20 steps (Matrix minus each control). Circles, squares and triangles denote means over five clients for seeds 2024, 2025 and 2026, respectively. Zero denotes a tie.}
 \label{fig:place}
 \end{figure}
 
-The QNLI runs use a shared cumulative cap rather than twelve slots per client. Independent selection spends 95.83\% of its selected slots on V, compared with one third for complete blocks. It also distributes fewer slots per participation across more client visits. This pattern raises two separate questions: can a local gradient identify useful updates, and how should the server allocate slots when several clients request them?
+We use a separate QNLI partition for the short comparison in Figure~\ref{fig:place}. For each seed, we reserve 1,600 training examples before partitioning and train all Q/K/V adapters and the classifier for 100 steps to obtain a shared starting point. Clients 0--4 each hold out 10\% of their private examples before scoring or training. Matrix and Layer maximize the same local score over feasible sets of twelve projections, independently or in four complete blocks. V-only takes one V per block. All adapters remain in the forward pass; only the selected factors and classifier are trained for 20 steps with matched batches and dropout seeds.
 
 \section{FedMATRIX-LoRA}
 \begin{figure*}[t]
 \centering\input{architecture}
-\caption{From local gradient scores to a joint assignment. Clients report score maxima before building menus on a common scale. The server averages each returned factor over its contributors.}
+\caption{FedMATRIX-LoRA. Q/K/V are projection candidates; OPT also uses the output and two feed-forward projections (O, F1, F2). Scaling requires only maxima; the centralized simulator caches score vectors.}
 \end{figure*}
 \subsection{Local importance scores}
 Clients start from the same global adapter, but their local examples can induce different loss gradients for the same projection. We therefore score each projection using one minibatch from the client that would update it. The scores tell us which updates the client favors. Memory limits determine which combinations it can train, and a shared round budget couples these choices across clients.
@@ -83,7 +83,7 @@ after training.
 The score is additive in this model. Real updates use AdamW \citep{loshchilov2019adamw}; the comparison does not order their validation accuracy. Appendix~\ref{app:dp} bounds the same-batch remainder.
 
 \subsection{Feasible configurations}
-The server collects client maxima and broadcasts $G=\max_{i,j}s_{ij}$, using $G=1$ if the maximum is at most $10^{-9}$. For the raw scoring rule, the configuration utility is
+Only client maxima need to be exchanged for scaling; the centralized simulator caches each score vector. The server collects client maxima and broadcasts $G=\max_{i,j}s_{ij}$, using $G=1$ if the maximum is at most $10^{-9}$. For the raw scoring rule, the configuration utility is
 \begin{equation}
 V_i(S)=\sum_{j\in S}v_{ij},\quad v_{ij}=1+9s_{ij}/G.
 \end{equation}
@@ -106,7 +106,7 @@ For memory capacity $m_i$, deadline $D$ and positive count bounds $\ell_i,u_i$, 
 An inactive client has zero cost, utility and latency. For each count the client searches feasible earliest indices and retains its best subset. Replacing any other feasible subset of that size cannot reduce utility or change modeled latency.
 
 \subsection{Server coordination}
-In round $k$ the server chooses one entry per menu, including inactivity, under budget $C^k$:
+To set $C^k$, we divide the remaining budget by the remaining rounds, clip to 10--100\% of round capacity, round down and cap at the remaining budget. In round $k$ the server chooses one entry per menu, including inactivity, under budget $C^k$:
 \begin{equation}
 \begin{aligned}
 \max_{S_i\in\mathcal F_i,\tau}\quad &\sum_i V_i(S_i)-\lambda\tau\\
@@ -131,7 +131,7 @@ We examine four GLUE tasks \citep{wang2019glue}: inference on MNLI \citep{willia
 \toprule
 Task & Backbone & Split & Rounds & Cap & Evaluation size \\
 \midrule
-MNLI & DeBERTa-v3-large & IID / D1 & 50 / 60 & 9500 & 500 \\
+MNLI & DeBERTa-v3-large & IID & 50 & 9500 & 500 \\
 QQP & DeBERTa-v3-large & IID / D1 & 50 & 9500 & 500 \\
 QNLI & RoBERTa-base & IID / D1 & 80 & 4800 / 7200 & 500 \\
 SST-2 & RoBERTa-base & IID / D1 & 80 & 7200 & 500 \\
@@ -141,10 +141,10 @@ QNLI control & RoBERTa-base & D1 & 80 & 4800 & 500 \\
 \caption{Reference protocol for ten clients. D1 denotes Dirichlet concentration 1.0; M and S denote mild and severe length skew. Caps count cumulative matrix equivalents. Evaluation sizes describe the loader, not verified historical example IDs.}
 \label{setup}\end{table*}
 
-We report validation accuracy and ROUGE-L \citep{lin2004rouge} separately. Final denotes the last logged value, not the highest checkpoint. The paired studies reserve 256 training examples outside the private pool and evaluate on the first 500 validation examples. We report means over seeds 2024, 2025 and 2026.
+We report validation accuracy and ROUGE-L \citep{lin2004rouge} separately. Final denotes the last logged value, not the highest checkpoint. Only the multi-round paired studies reserve 256 training examples outside the private pool and evaluate on the first 500 validation examples. Only paired studies report means over seeds 2024, 2025 and 2026.
 
 \subsection{What quality is reached under a budget cap?}
-Table~\ref{nlp} reports descriptive endpoints. For example, SST-2 IID ends in a tie with uniform allocation. On SAMSum, the direction changes with the split: the proposed allocation leads on IID but trails the highest recorded alternative under both length skews. These comparisons concern different allocation policies under nominal caps, not equal realized work.
+Across seven GLUE settings with matched round counts, FedMATRIX-LoRA finished ahead of the strongest included baseline in six and tied on IID SST-2. The median difference was 1.8 percentage points. Each setting has one run per method, and actual budget use can differ. On SAMSum, FedMATRIX-LoRA led on IID but trailed the strongest included baseline under both length skews (Table~\ref{nlp}).
 \begin{table*}[t]\centering
 \begin{tabular}{lllr rr}
 \toprule
@@ -152,17 +152,19 @@ Task & Split & Highest comparator & Comparator & FedMATRIX & Difference \\
 \midrule
 \csname @@input\endcsname summary.tex 
 \bottomrule\end{tabular}
-\caption{Single-run endpoints: accuracy in points for GLUE and $100\times$ROUGE-L for SAMSum. The reference seed is 2024 where recorded. The comparator excludes the potentially overlapping proxy baseline. HET and FAH denote style variants. MS is an internal heuristic. MNLI D1 is tagged as an ablation in the archive.}
+\caption{Single-run endpoints: accuracy in points for GLUE and $100\times$ROUGE-L for SAMSum. The reference seed is 2024 where recorded. HET and FAH denote style variants. MS is an internal heuristic.}
 \label{nlp}\end{table*}
 
-The historical server-proxy loader draws from the beginning of the evaluation source. Without per-run identifiers or recoverable checkpoints, we exclude that method from the comparator column and do not infer time-to-target savings. We use paired studies for mechanism comparisons.
+We exclude Fed-HeLLo because its proxy data may overlap the evaluation subset.
 
-The comparison set includes equal-share allocation with a common adapter policy or evenly spaced targets, a deep-group heuristic, and capacity adaptation. We take the largest last-row value among these alternatives separately for each task and partition. Appendix tables retain every method and show within-run maxima separately. A peak can precede the last round, so a difference in peaks answers a different question from a difference at the endpoint.
+The comparison set includes equal-share allocation with a common adapter policy or evenly spaced targets, a deep-group heuristic, and capacity adaptation. We take the largest last-row value among these alternatives separately for each task and partition. Appendix tables retain every method and show within-run maxima separately.
 
 \subsection{What changes when projections are untied?}
 On QNLI, both variants use local scores, rank eight, the same optimizer and the same resource limits. Layer-Level restricts decisions to whole Q/K/V groups; it is not a reproduction of Fed-pilot. Mean final accuracy was $76.07\pm0.92$ versus $63.47\pm0.81$ (sample SD, percentage points). All three paired differences were positive.
 
 The independent policy used 4,799 slots versus 4,800, but averaged 723.33 rather than 595 client participations. Thus the 12.60-point gap measures the effect of changing feasible choices and rescheduling, not a fixed-client advantage over selecting only V. All ten clients had candidate entries in every round of each run. The grouped policy therefore neither exhausted its options nor left a substantial budget unused. It spent 8.15 projections per visit on average, versus 6.64 with independent selection.
+
+In the separate 20-step study, Matrix reduced local held-out cross-entropy more than both controls in all three seed means. The mean advantage was $2.77\times10^{-4}$ over Layer but only $7.86\times10^{-6}$ over V-only (Appendix~\ref{app:probe}).
 
 On SST-2, local scoring exceeded a shared training-proxy score by 0.13 points and removing calibration cost 0.20 points in mean final accuracy. In a separate vision diagnostic, calibrated rankings correlated with observed gains ($r_s=0.760$), but counting V projections alone was competitive ($0.748$; Appendix~\ref{vision}).
 
@@ -182,7 +184,7 @@ At similar costs, joint scheduling reduced cumulative modeled time by 60.6--63.1
 
 \FloatBarrier
 \section{Conclusion}
-Untying projections changed both placement and participation on QNLI. Joint coordination is useful when clients share a budget but face different memory and latency constraints. How much of the gain can be recovered by a fixed value-only rule remains open.
+Untying projections changed both placement and participation on QNLI. Joint coordination is useful when clients share a budget but face different memory and latency constraints. Whether V-only selection stays competitive over multiple federated rounds remains open.
 \section*{Limitations}
 The main grid contains single runs with incomplete seed provenance. The controls cover three seeds, fixed rank and a small set of tasks and backbones. The memory constraint covers training, not peak profiling memory. Matrix cost excludes profiling and shared heads; modeled time does not measure end-to-end execution. Raw examples remain local, but scores and updates can reveal information. We provide no formal privacy guarantee.
 \bibliography{fedmatrix_acl}
@@ -210,6 +212,8 @@ H_i(w)=\max_{\substack{S\in K_i(d)\\ |S|\le w}}
 \{H_{i-1}(w-|S|)+V_i(S)\}.
 \]
 The last choice leaves exactly the indicated residual capacity for earlier clients, so induction gives the optimum at that threshold. For maximum count $u$, $J$ thresholds and at most $P$ entries per menu, the client and server work are $O(Lu)$ and $O(JNC^kP)$, respectively.
+
+The implementation enumerates only menu latencies; omitting the explicit zero threshold does not affect the paired QNLI choice when a nonempty assignment is feasible, since each slot contributes at least 1 in utility and at most 2.01875 seconds of latency, so $1-0.05\times2.01875>0$.
 \begin{figure}[t]\small
 \begin{algorithmic}[1]
 \State Refresh missing or due local scores.
@@ -221,7 +225,7 @@ The last choice leaves exactly the indicated residual capacity for earlier clien
 \State Train assigned adapters and shared modules.
 \State Average each returned key over contributors.
 \end{algorithmic}
-\caption{Algorithm 1: One communication round.}
+\caption{One communication round of FedMATRIX-LoRA.}
 \end{figure}
 \section{Convergence of Matrix-Wise Aggregation}
 \label{sec:fm-convergence}
@@ -326,11 +330,13 @@ which is the claimed bound. For the full effective bias, define the remaining lo
 \section{Protocols and endpoints}
 The reference implementation uses RoBERTa-base \citep{liu2019roberta}, DeBERTa-v3-large \citep{he2023debertav3} and OPT-1.3B \citep{zhang2022opt}. The paired language controls use AdamW at $10^{-5}$, batch size 16, at most 50 steps in one epoch and $\lambda=0.05$. The position exponent is one plus 1.5 for sentence pairs and an additional 0, 1 or 2 for IID, moderate or severe skew. The modeled clients have 40/25/15 GB in proportions 6:3:1, a compute coefficient of 0.8--2 seconds, bandwidth of 5--50 MB/s and a 200-second deadline. Training used A800 GPUs.
 
+Paired QNLI rounds have capacity $10\times36$. Active clients select 1--36 projections, in multiples of three for Layer-Level. At rank eight, the reference simulator assigns 540 MiB of fixed memory, 576.5625 MiB per target and 96 MiB per retained suffix position. These are model coefficients, not measured allocations.
+
 The QNLI controls reserve the proxy pool before partitioning. Full and Layer-Level share the same data split within each seed, train the classification head alongside the selected adapters and use the same evaluation loader. The proxy comparison on SST-2 uses only reserved training data for scoring. We use the corrected calibration-off runs, not historical runs in which disabling calibration could not be verified.
 
 SAMSum uses greedy decoding with prompts truncated to 256 tokens and up to 64 new tokens. The evaluation routine normalizes predictions and references before computing ROUGE-L on at most eight batches. The optimizer can include embeddings and task heads outside the adapter count. The archive does not establish their transmitted size or weight tying per run.
 
-Avg denotes budgeted FedAvg-LoRA and Uniform spaces targets evenly. MS prioritizes deeper groups. LEGEND varies capacity with depth \citep{liu2025legend}. HET and FAH adapt rank and modeled quantization/rank respectively \citep{cho2024hetlora,gao2025fah}; they do not establish physical low-bit execution. HeLLo denotes the proxy-scored layer baseline. Historical QQP and IID SAMSum have incomplete seed records. CIFAR-100 uses ViT-base, 180 rounds and caps of 7,200 for IID and D1, 12,000 for D.1 (concentration 0.1).
+Avg denotes budgeted FedAvg-LoRA and Uniform spaces targets evenly. MS prioritizes deeper groups. LEGEND varies capacity with depth \citep{liu2025legend}. HET and FAH adapt rank and modeled quantization/rank respectively \citep{cho2024hetlora,gao2025fah}; they do not establish physical low-bit execution. HeLLo denotes the proxy-scored layer baseline. Historical QQP and IID SAMSum have incomplete seed records. CIFAR-100 uses ViT-base, 180 rounds and caps of 7,200 for IID and D1, 12,000 for D.1 (concentration 0.1). The historical server proxy drew from the first 32 examples of the evaluation source. Per-run IDs and checkpoints are insufficient to reconstruct disjoint evaluations.
 \begin{table}[!htbp]\centering\small
 \begin{tabular}{lcc}\toprule
 Policy & Final & Best \\
@@ -342,6 +348,9 @@ Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$\\
 \bottomrule\end{tabular}
 \caption{SST-2 D1, cap 7,200, accuracy (\%), three-seed mean and sample SD. The archived layer control is shown separately from the corrected calibration comparison.}
 \end{table}
+
+\subsection{Short QNLI comparison}\label{app:probe}
+All 15 triples were feasible and no Matrix mask equaled V-only. For each client we subtracted the control's loss reduction from Matrix's, then averaged over five clients per seed. In units of $10^{-6}$, Matrix minus Layer was 202.30, 391.47 and 237.85 for seeds 2024--2026 ($277.21\pm100.54$, mean and sample SD). Matrix minus V-only was 1.63, 17.37 and 4.56 ($7.86\pm8.37$). All 15 Matrix--Layer pairs were also in the three-way comparison.
 
 \section{Local scores on CIFAR-100}\label{vision}
 On CIFAR-100 with ViT-base \citep{krizhevsky2009cifar,dosovitskiy2021vit}, each pair uses identical local scores and 12 rank-eight projections. Unselected adapters remain in the forward pass but are frozen. Across 90 client, seed, partition and checkpoint combinations, independent masks scored higher in 90 pairs and reduced held-out loss more in 82 after 20 steps. All 18 seed-level averages were positive. V count and block coverage coincided in every independent mask (mean 10.02 versus four for groups). Modeled memory was 0.71 GB higher on average despite equal parameter counts.
@@ -380,12 +389,12 @@ For each client and state we rank 12 configurations with average ranks for ties,
 \begin{tabular}{llrrrrrrrr}\toprule
 Task & Split & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
 \midrule\csname @@input\endcsname final.tex \bottomrule\end{tabular}
-\caption{Archived final scores. FM denotes the archived method column. Accuracy in percent or ROUGE-L times 100. HeLLo is included for documentation only.}\end{table*}
+\caption{Archived final scores. FM denotes the archived method column. Accuracy in percent or ROUGE-L times 100. HeLLo is included for documentation only. MNLI D1: the full FM arm used 60 rounds and 9,500 slots; MS used 50 rounds and 7,194.}\end{table*}
 \begin{table*}[!tp]\centering\small
 \begin{tabular}{llrrrrrrrr}\toprule
 Task & Split & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
 \midrule\csname @@input\endcsname best.tex \bottomrule\end{tabular}
-\caption{Archived best scores. FM denotes the archived method column. Accuracy in percent or ROUGE-L times 100. HeLLo is included for documentation only.}\end{table*}
+\caption{Archived best scores. FM denotes the archived method column. Accuracy in percent or ROUGE-L times 100. HeLLo is included for documentation only. MNLI D1: the full FM arm used 60 rounds and 9,500 slots; MS used 50 rounds and 7,194.}\end{table*}
 \begin{table*}[!tp]\centering\small
 \begin{tabular}{lrrrrrr}\toprule
 Policy & Cost & Visits & Slots/visit & V (\%) & Final & Best \\

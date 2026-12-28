@@ -1,11 +1,29 @@
 \begin{tikzpicture}
 \node[inner sep=0] (img) {\includegraphics[width=\linewidth]{system.pdf}};
-\begin{scope}[shift={(img.north west)},x=.00117647\linewidth,y=-.00117647\linewidth]
-\fill[white] (176,22) rectangle (346,49);
-\fill[white] (232,138) rectangle (339,177);
-\node[align=center,font=\sffamily\scriptsize] at (261,35) {Q/K/V; OPT also\\out, FC1, FC2};
-\node[align=center,font=\sffamily\tiny] at (284,157) {Local gradient scores\\Position calibration\\Global max scaling};
-\draw[<->,blue!65!black,thick] (344,153) -- (374,153);
-\node[font=\sffamily\tiny,fill=white,inner sep=0] at (359,140) {max};
+\begin{scope}[shift={(img.north west)},x=.00117647\linewidth,y=-.00117647\linewidth,
+every node/.style={inner sep=0pt,align=center,font=\sffamily\scriptsize,text=black!85}]
+\node at (94,30) {Frozen\\model};
+\node at (258,12) {Model-specific targets};
+\foreach \x/\n in {189/Q,214/K,238/V,263/O,294/F1,328/F2} \node at (\x,35) {\n};
+\node at (440,30) {Budget};
+\node at (535,30) {Time};
+\foreach \x/\i in {23/1,183/2,398/3,611/4} \node[text=white] at (\x,111) {\bfseries\i};
+\node at (86,111) {\bfseries Clients};
+\node at (269,111) {\bfseries Local menus};
+\node at (487,111) {\bfseries Coordination};
+\node at (732,111) {\bfseries Training and aggregation};
+\foreach \y/\i in {142/1,210/i,263/N} \node at (95,\y) {Client $\i$};
+\node at (285,156) {Local gradient\\scores\\Max scaling};
+\node at (258,205) {Memory-aware DP};
+\node at (257,251) {Feasible sets};
+\foreach \x/\i in {420/1,472/i,524/N} \node at (\x,151) {$\mathcal K_{\i}$};
+\draw[<->,blue!60!black,thick] (341,152) -- (397,152);
+\node at (365,141) {$G$};
+\node at (472,208) {\bfseries MCKP};
+\node at (472,285) {Assignments};
+\node at (731,137) {Update selected targets};
+\node at (754,238) {Average each\\returned factor};
+\node at (733,283) {Adapter $\theta^{k+1}$};
+\node at (502,334) {Next round};
 \end{scope}
-\end{tikzpicture}
+\end{tikzpicture}%
