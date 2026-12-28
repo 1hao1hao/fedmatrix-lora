@@ -1,7 +1,11 @@
 \documentclass[11pt]{article}
 \usepackage[review]{acl}
 \usepackage{times,latexsym}\usepackage[T1]{fontenc}\usepackage{microtype}
-\usepackage{amsmath,amssymb,amsthm,graphicx,booktabs,placeins,tikz,algpseudocode}
+\usepackage{amsmath,amssymb,amsthm,graphicx,booktabs,placeins,tikz,float}
+\floatstyle{ruled}
+\newfloat{algorithm}{tbp}{loa}
+\floatname{algorithm}{Algorithm}
+\floatstyle{plain}
 \newtheorem{theorem}{Theorem}
 \newtheorem{lemma}{Lemma}
 \title{FedMATRIX-LoRA: Which Projections Should Each Client Update?}
@@ -9,7 +13,7 @@
 \begin{document}
 \maketitle
 \begin{abstract}
-In federated fine-tuning, a client may have enough memory to train only a few low-rank adapters. Selecting entire Transformer blocks forces the query, key, and value projections in each chosen block to be updated together. We study what changes when clients can update these projections independently at a fixed rank. FedMATRIX-LoRA scores projections using local gradients, constructs feasible sets for each client, and jointly selects clients and sets under a shared budget and a synchronization deadline. In a short QNLI comparison with twelve adapters per client, independent selection improved held-out loss reduction over whole blocks, while a fixed value-only rule performed nearly as well. Over 80 federated rounds, independent selection exceeded block allocation by 12.60 percentage points in mean final QNLI validation accuracy across three seeds. It also spread a similar number of updates over more client participations. Across three language tasks, joint scheduling reduced modeled synchronization time relative to random feasible scheduling.
+In federated fine-tuning, a client may have enough memory to train only a few low-rank adapters. Selecting entire Transformer blocks forces the query, key, and value projections in each chosen block to be updated together. We study what changes when clients can update these projections independently at a fixed rank. FedMATRIX-LoRA scores projections using local gradients, constructs feasible sets for each client, and jointly selects clients and sets under a shared budget and a synchronization deadline. In a 20-step QNLI study with twelve adapters per client, independent selection reduced held-out loss more than whole-block selection. Updating only value projections came close to independent selection. Over 80 rounds, independent selection changed both placement and participation. At the same budget cap, it improved mean final QNLI validation accuracy by 12.60 percentage points over whole blocks across three seeds. Joint scheduling reduced modeled synchronization time by 60.6--63.1\% relative to random feasible scheduling on three language tasks.
 \end{abstract}
 \section{Introduction}
 Organizations can jointly adapt a language model without pooling their examples through federated learning \citep{mcmahan2017communication,kairouz2021advances}. Yet each participant must still fit training into its own device memory and return an update before the server synchronizes. In each round, participating clients start from a shared model, train on their own examples, and return updates for aggregation. In the synchronous setting we study, the slowest participating client determines when the next round can begin. Low-rank adaptation (LoRA) freezes the pretrained weights and learns small factors at selected projections \citep{hu2022lora}. Each adapter consists of two small matrices whose product modifies a frozen projection. The rank sets the inner dimension of this product. What should a client update when even this smaller training workload exceeds its resources?
@@ -22,10 +26,10 @@ Two decisions follow from this example. First, which projections would help a pa
 
 We propose FedMATRIX-LoRA. Each client uses a local minibatch to score candidate projections and identifies the best feasible set for each update count. The server can then compare spending another slot on an active client with admitting a different client. Keeping these alternatives available until scheduling makes the decision about who participates depend on what each client can update.
 
-In an 80-round comparison on Question-answering Natural Language Inference (QNLI), independent selection reached 76.07\% mean final validation accuracy versus 63.47\% with whole blocks. The policies also differed in how often clients participated, so we separately examine placement with the clients and their training budgets held fixed.
+In an 80-round comparison on Question-answering Natural Language Inference (QNLI), independent selection reached 76.07\% mean final validation accuracy versus 63.47\% with whole blocks. What accounts for this difference? Allowing a client to update two projections without paying for a third can change who trains in a round. We first hold clients and update counts fixed to study placement. We then allow the server to allocate a shared budget, so that both placement and participation can change.
 
 \begin{itemize}
-\item We isolate the effect of tying projections within a block through a fixed-client comparison with both whole-block and value-only updates. We then track how placement and participation change together over federated rounds.
+\item We compare independent, whole-block and value-only updates on the same clients. We then show how independent selection changes both the projections updated and the number of clients that can train under a shared budget.
 \item We formulate joint client and projection selection under memory, budget, and latency constraints and give an exact solution for the stated additive utility and count-based latency model.
 \end{itemize}
 
@@ -37,21 +41,23 @@ In an 80-round comparison on Question-answering Natural Language Inference (QNLI
 \paragraph{Which decisions interact?} Fed-pilot \citep{fm_fedpilot2025} optimizes a block-indexed allocation under each client's memory limit. Our server must also divide a shared budget among clients and account for the time they spend waiting for one another. The choice of what to train can differ from what to share. FedLoVA \citep{khazaei2026fedlova} updates both Q and V locally but shares only V. Our V-only control updates only V and the common classifier in a short local comparison without federated aggregation. In joint scheduling, participation depends on the alternatives available to other clients. A projection can be useful and affordable on one client yet still be omitted if assigning those slots elsewhere yields higher joint utility at a shorter round duration.
 
 \section{Which Projections Should a Client Update?}\label{sec:placement}
-For each frozen projection $W_j$, selecting target $j$ trains factors $A_j,B_j$ of inner dimension $r$ in $W_j+B_jA_j$. For block $b$, let $G_b$ index its query, key and value (Q/K/V) projections. A layer policy requires $S\cap G_b\in\{\emptyset,G_b\}$ for the selected set $S$. Independent selection removes this constraint. With $|S|=12$, it permits both examples in Figure~\ref{fig:place}. Among 36 query, key, and value projections in twelve blocks, there are 495 ways to select four complete blocks. Allowing any twelve projections gives more than a billion choices before resource constraints apply. A larger search space can increase the best attainable score. Whether that translates into lower loss on unseen examples is an empirical question. Every complete-block choice is still available under independent selection. The extra choices allow a client to spread the same budget across more blocks.
+For each frozen projection $W_j$, selecting target $j$ trains factors $A_j,B_j$ of inner dimension $r$ in $W_j+B_jA_j$. For block $b$, let $G_b$ index its query, key and value (Q/K/V) projections. A layer policy requires $S\cap G_b\in\{\emptyset,G_b\}$ for the selected set $S$. Independent selection removes this constraint. With $|S|=12$, it permits both examples in Figure~\ref{fig:place}. Among 36 query, key, and value projections in twelve blocks, there are 495 ways to select four complete blocks. Allowing any twelve projections gives more than a billion choices before resource constraints apply. A larger search space can increase the best attainable score. Whether that translates into lower loss on unseen examples is an empirical question.
 
 \begin{figure*}[t]
 \centering\includegraphics[width=\linewidth]{placement.pdf}
-\caption{Illustrative twelve-slot selections (left) and paired QNLI differences in held-out cross-entropy reduction after 20 local steps (center and right). Circles denote clients and diamonds denote within-seed means. Positive values favor Matrix. The two plots use different vertical scales.}
+\caption{Illustrative twelve-slot selections (left) and paired QNLI differences in held-out cross-entropy reduction after 20 local steps (center and right). Circles denote clients. Diamonds average five clients within a seed. Positive values favor Matrix. Both panels show Matrix minus the indicated policy. The right panel uses a finer vertical scale.}
 \label{fig:place}
 \end{figure*}
 
 For the short comparison in Figure~\ref{fig:place}, we use RoBERTa-base with rank-eight adapters and a separate QNLI partition drawn with Dirichlet concentration $\alpha=1$. Within each seed, five clients start from a common warm start and each holds out 10\% of its private examples before scoring or training. Each policy selects twelve projections. Matrix and Layer maximize the sum of the same local importance scores from Section~\ref{sec:score} over feasible sets, but Layer must take four complete Q/K/V groups. V-only takes one V per block. All adapters remain in the forward pass; unselected adapters are frozen. Each policy trains the selected adapters and the same classifier with matched batches and dropout seeds.
 
-For each client, we measured the decrease in cross-entropy on its held-out examples after 20 steps. This gain is the loss before training minus the loss after training. We subtract each control's gain from Matrix's gain, so a positive difference favors Matrix.
+We measure how much each policy reduces cross-entropy on the client's held-out examples over 20 local steps. Figure~\ref{fig:place} pairs policies on the same client and starting model. A positive difference means that Matrix reduced loss more than the comparison policy.
 
-Matrix reduced held-out cross-entropy more than Layer on average for each of the three seeds. The difference averaged $2.77\times10^{-4}$, with positive differences in 14 of 15 client--seed pairs. Against V-only, the mean difference fell to $7.86\times10^{-6}$. All three seed means remained positive, but only 9 of 15 individual pairs favored Matrix. These counts describe variation within the three runs.
+Matrix reduced loss more than Layer in 14 of 15 client--seed pairs. The difference was positive on average for every seed. Yet the picture changed when we replaced Layer with V-only. The mean advantage shrank from $2.77\times10^{-4}$ to $7.86\times10^{-6}$, and only 9 of 15 pairs favored Matrix (Appendix~\ref{app:probe}).
 
-With twelve slots on each client, selecting one value projection per block came close to independent selection even though the two rules chose different sets in all 15 cases. In a federated round, however, clients can receive different numbers of slots. A client assigned fewer than twelve slots must still decide which blocks to reach, and a slot used by one client is unavailable to another. We therefore turn to the joint choice of projections and participants.
+What makes V-only a strong alternative here? With twelve slots it reaches every block, whereas Layer reaches only four. Matrix and V-only chose different projections in all 15 cases but achieved similar mean loss reductions. Much of the benefit of relaxing whole-block selection was therefore accessible with a simple rule at this particular budget.
+
+The rule leaves a decision unresolved when a client can afford fewer than twelve slots. Even if it updates only values, which blocks should it choose? The answer depends on the client's data and on how many slots the server assigns to it. We address these two decisions together.
 
 \section{FedMATRIX-LoRA}
 \begin{figure*}[t]
@@ -59,7 +65,7 @@ With twelve slots on each client, selecting one value projection per block came 
 \caption{FedMATRIX-LoRA. DP: dynamic programming. MCKP: multiple-choice knapsack problem.  Q/K/V are projection candidates; OPT also uses the output and two feed-forward projections (O, F1, F2). Scaling requires only maxima; the centralized simulator caches score vectors.}\label{fig:framework}
 \end{figure*}
 \subsection{Local importance scores}\label{sec:score}
-In Figure~\ref{fig:framework}, clients start from the same global adapter, but their local examples can induce different loss gradients for the same projection. We therefore score each projection using one minibatch from the client that would update it. The scores tell us which updates the client favors. Memory limits determine which combinations it can train, and a shared round budget couples these choices across clients.
+Figure~\ref{fig:framework} illustrates one round. Clients start from the same global adapter, but their local examples can induce different loss gradients for the same projection. We therefore score each projection using one minibatch from the client that would update it. The scores tell us which updates the client favors. Memory limits determine which combinations it can train, and a shared round budget couples these choices across clients.
 
 Let $\theta$ collect the adapters and shared task modules. For $N$ clients the empirical objective is $F(\theta)=N^{-1}\sum_i F_i(\theta)$, where $F_i$ averages losses over local examples. At a refresh, client $i$ evaluates all $L$ candidates at the current global state on one batch with mean loss $f_i$. In candidate order, set
 \begin{align}
@@ -98,7 +104,7 @@ For scaling, the server need only collect client maxima and broadcast $G=\max_{i
 \begin{equation}
 V_i(S)=\sum_{j\in S}v_{ij},\quad v_{ij}=1+9s_{ij}/G.
 \end{equation}
-For two sets of the same size, the constant terms cancel when their utilities are compared. Across different sizes, every additional slot contributes a base value of one. This distinction matters when the server weighs an extra slot against a longer round. A missing profile is computed immediately; otherwise the reference implementation refreshes on odd rounds.
+For two sets of the same size, the constant terms cancel when their utilities are compared. Across different sizes, every additional slot contributes a base value of one. This distinction matters when the server weighs an extra slot against a longer round. Clients compute missing scores immediately and refresh them on odd rounds.
 
 Write $c=|S|$ for rank-eight slot cost. For a nonempty selection the memory and latency models are
 \begin{align}
@@ -123,7 +129,7 @@ For fixed earliest index $e$ and count $c$, the memory and modeled latency in Eq
 Q_e(t)&=\max\{Q_{e+1}(t),v_e+Q_{e+1}(t-1)\},\\
 \Phi_e(c)&=v_e+Q_{e+1}(c-1).
 \end{align*}
-The first recurrence allows skipping $e$; the second requires selecting it. For each count we maximize $\Phi_e(c)$ over feasible first indices. The resulting menu is a collection of feasible choices a client can submit, one per feasible count plus the empty set. Replacing another set of the same count cannot reduce utility or change cost or modeled latency. For maximum count $u$, filling the recurrence takes $O(Lu)$ operations.
+The first recurrence allows skipping $e$, while the second requires selecting it. This distinction lets the client check feasibility without enumerating subsets. For example, if a set starting at $e$ exceeds memory, all sets of that size starting earlier also exceed memory because all activation costs are nonnegative. For each count we maximize $\Phi_e(c)$ over feasible first indices. The resulting menu is a collection of feasible choices a client can submit, one per feasible count plus the empty set. Replacing another set of the same count cannot reduce utility or change cost or modeled latency. For maximum count $u$, filling the recurrence takes $O(Lu)$ operations. The server only needs each entry's slot count, utility and modeled latency to make its choice. The client can retain the corresponding projection indices until an entry is selected.
 
 \subsection{Server coordination}
 A round has two different costs. The slot budget adds the assignments across clients, while the duration is determined by the last client to finish. Moving a slot away from that client can shorten the round, even if the total slot count stays fixed.
@@ -136,7 +142,7 @@ To set $C^k$, we divide the remaining budget by the remaining rounds, clip to 10
 &T_i(S_i)\le\tau\quad\forall i .
 \end{aligned}
 \end{equation}
-Why might the server pass over the assignment with higher utility? Consider two available slots and a deadline of four seconds. Client A can use one slot for utility 3 in two seconds or both for utility 6 in four seconds. Client B can use one slot for utility 2.95 in one second. With $\lambda=0.05$, giving both slots to A yields $6-0.05\times4=5.80$. Splitting them yields $5.95-0.05\times2=5.85$. The smaller utility loss is outweighed by the shorter wait for the slower client.
+Why might the server pass over the assignment with higher utility? Consider two available slots and a deadline of four seconds. Client A can use one slot for utility 3 in two seconds or both for utility 6 in four seconds. Client B can use one slot for utility 2.95 in one second. With $\lambda=0.05$, giving both slots to A yields $6-0.05\times4=5.80$. Splitting them yields $5.95-0.05\times2=5.85$. Saving two seconds offsets the 0.05 loss in utility.
 
 Fix a modeled latency threshold $d$ and discard menu entries that exceed it. The remaining menu $K_i(d)$ includes the empty set. Choosing one entry per client under the common budget gives a multiple-choice knapsack problem. Let $H_i(w)$ be the largest total configuration utility for the first $i$ clients at cost at most $w$. Starting at $H_0(w)=0$, use
 \[
@@ -152,23 +158,38 @@ X_j^{k+1}=|\mathcal U_j|^{-1}\sum_{i\in\mathcal U_j}X_{ij}^{k+1}.
 \end{equation}
 Suppose one client updates query and value in a block and another updates only value. The server averages the two returned value adapters factor by factor. The query adapter comes from the first client alone. If no client updates the key adapter, the server carries its previous value forward.
 
-Shared task keys are averaged over contributors. Averaging the two factors separately differs from averaging their products. Appendix~\ref{sec:fm-convergence} relates this selective update to coverage and bias. Figure~\ref{fig:round} summarizes one round.
+Shared task keys are averaged over contributors. Averaging the two factors separately differs from averaging their products. Appendix~\ref{sec:fm-convergence} relates this selective update to coverage and bias. Algorithm~\ref{alg:round} summarizes one round.
 For projection $j$, let $n_j>0$ of the $N$ clients contribute and let $\zeta_j^2$ denote the mean squared deviation of client gradients from their population mean. At a common model state, by Lemma~\ref{lem:fm-selection-bias}, the squared difference between the contributor mean gradient and the population mean is at most $(N/n_j-1)\zeta_j^2$. This bound vanishes when all clients contribute. A high total number of client visits alone does not tell us how many clients contributed to a particular projection.
-\begin{figure}[t]\small
-\begin{algorithmic}[1]
-\Require Global state, remaining budget, remaining rounds and deadline.
-\State Refresh missing or due local scores.
-\State Collect maxima and broadcast the global scale.
-\State Construct feasible menus with $Q,\Phi$.
-\State Compute $C^k$ from the remaining budget and rounds, subject to the capacity bounds.
-\For{each distinct latency $d$ including zero}
-\State Compute $H_N(C^k)-\lambda d$ and retain the best assignment so far.
-\EndFor
-\State Train assigned adapters and shared modules.
-\State Average each returned key over contributors.
-\end{algorithmic}
-\caption{One communication round of FedMATRIX-LoRA.}\label{fig:round}
-\end{figure}
+\begin{algorithm}[t]
+\caption{One round of FedMATRIX-LoRA}\label{alg:round}
+\small
+\textbf{Input:} Global state $\theta^k$, remaining budget and rounds, deadline $D$, latency penalty $\lambda$.\par
+\begin{tabular}{@{}r@{\enspace}l@{}}
+\multicolumn{2}{@{}l}{\textit{Client scoring and feasible sets}} \\
+1 & \textbf{for} each candidate client $i$ \textbf{do} \\
+2 & \quad Refresh missing or due scores by Eq.~(2). \\
+3 & \quad Report $\max_j s_{ij}$ to the server. \\
+4 & \textbf{end for} \\
+5 & Broadcast the global scale $G$ to clients. \\
+6 & Clients build feasible menus with $Q,\Phi$. \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{Server allocation}} \\
+7 & Set the round budget $C^k$ (Section~4.3). \\
+8 & \textbf{for} each distinct menu latency and zero \textbf{do} \\
+9 & \quad At threshold $d$, form $K_i(d)$ for all $i$. \\
+10 & \quad Compute $H_N(C^k)$ and store backpointers. \\
+11 & \quad Record $H_N(C^k)-\lambda d$ for this threshold. \\
+12 & \textbf{end for} \\
+13 & Backtrack at the highest-scoring threshold. \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{Local training and aggregation}} \\
+14 & Send each active client its selected entry. \\
+15 & Train assigned adapters and shared modules. \\
+16 & Average each returned factor by Eq.~(9) and \\
+   & shared modules over their contributors. \\
+17 & \textbf{return} $\theta^{k+1}$, retaining untouched factors. \\
+\end{tabular}
+\end{algorithm}
 
 \begin{table*}[t]\centering\small
 \begin{tabular}{llllrr}
@@ -180,9 +201,9 @@ QQP & DeBERTa-v3-large & IID / D1 & 50 & 9500 & 500 \\
 QNLI & RoBERTa-base & IID / D1 & 80 & 4800 / 7200 & 500 \\
 SST-2 & RoBERTa-base & IID / D1 & 80 & 7200 & 500 \\
 SAMSum & OPT-1.3B & IID / M / S & 40 & 10000 & $\le 8$ batches \\
-QNLI (multi-round) & RoBERTa-base & D1 & 80 & 4800 & 500 \\
+QNLI controls & RoBERTa-base & D1 & 80 & 4800 & 500 \\
 \bottomrule\end{tabular}
-\caption{Reference protocol for ten clients. D1 denotes Dirichlet concentration 1.0; M and S denote mild and severe length skew. Caps count cumulative slots. Evaluation sizes describe the loader, not verified historical example IDs.}
+\caption{Training and evaluation with ten clients. QNLI uses different caps for IID and D1. The last row describes the separate 80-round QNLI controls. Evaluation sizes refer to the validation subsets.}
 \label{setup}\end{table*}
 \section{Experiments}
 \subsection{Protocol}
@@ -190,26 +211,36 @@ We examine four tasks from the General Language Understanding Evaluation (GLUE) 
 
 We simulate ten clients. In the fixed-rank comparisons, one slot counts one client updating one rank-eight projection in one round. In the independent and identically distributed (IID) splits, clients draw examples from a common distribution. D1 denotes a Dirichlet partition with concentration 1.0. For SAMSum, M and S denote mild and severe skew in dialogue length. We report classification accuracy on subsets of 500 validation examples. For summarization we use ROUGE-L, a longest-common-subsequence measure \citep{lin2004rouge}, on at most eight validation batches.
 
-We compare the final score against the highest final score among six allocation policies in each setting. Budgeted FedAvg-LoRA (Avg) uses a shared placement policy, whereas Uniform spaces the selected projections evenly. MS is an internal heuristic that gives priority to deeper groups of Transformer projections. LEGEND varies adapter capacity with depth \citep{liu2025legend}. The HETLoRA-style control (HET) assigns different ranks to clients, and the FAH-QLoRA-style control (FAH) combines rank allocation with modeled quantization \citep{cho2024hetlora,gao2025fah}. We show Fed-HeLLo only in Appendix~\ref{app:archive} because its historical proxy examples may overlap the validation subset.
+We compare six allocation policies with FedMATRIX-LoRA in each setting. Budgeted FedAvg-LoRA (Avg) uses a shared placement policy, whereas Uniform spaces the selected projections evenly. MS is an internal heuristic that gives priority to deeper groups of Transformer projections. LEGEND varies adapter capacity with depth \citep{liu2025legend}. The HETLoRA-style control (HET) assigns different ranks to clients, and the FAH-QLoRA-style control (FAH) combines rank allocation with modeled quantization \citep{cho2024hetlora,gao2025fah}. We show Fed-HeLLo only in Appendix~\ref{app:archive} because its historical proxy examples may overlap the validation subset.
 
-\begin{table*}[t]\centering
-\begin{tabular}{lllr rr}
+\begin{table*}[t]\centering\small
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrrrr@{}}
 \toprule
-Task & Split & Highest comparator & Comparator & FedMATRIX & Difference \\
+Task & Split & Avg & Uniform & MS & LEGEND & HET & FAH & Ours & $\Delta$ \\
 \midrule
-\csname @@input\endcsname summary.tex
-\bottomrule\end{tabular}
-\caption{Single-run endpoints: accuracy in points for GLUE and $100\times$ROUGE-L for SAMSum. The reference seed is 2024 where recorded. HET and FAH denote style variants. MS is an internal heuristic. Uniform and HET tie at 93.00 on IID SST-2.}
+MNLI & IID & 81.80 & 76.00 & 83.80 & 82.40 & 79.60 & 77.20 & \textbf{88.00} & $+4.20$ \\
+QNLI & D1 & 73.80 & 72.20 & 59.60 & 61.60 & 62.00 & 69.20 & \textbf{77.60} & $+3.80$ \\
+QNLI & IID & 66.20 & 66.80 & 66.80 & 63.60 & 72.80 & 62.20 & \textbf{79.00} & $+6.20$ \\
+QQP & D1 & 77.60 & 74.40 & 86.20 & 86.00 & 77.60 & 83.20 & \textbf{87.60} & $+1.40$ \\
+QQP & IID & 82.80 & 83.00 & 86.20 & 86.40 & 85.60 & 85.40 & \textbf{88.20} & $+1.80$ \\
+SST-2 & D1 & 90.20 & 90.20 & 89.60 & 88.40 & 88.00 & 80.40 & \textbf{91.40} & $+1.20$ \\
+SST-2 & IID & 92.60 & \textbf{93.00} & 92.00 & 91.60 & \textbf{93.00} & 92.40 & \textbf{93.00} & 0.00 \\
+\midrule
+SAMSum & IID & 23.67 & 24.37 & 24.47 & 24.47 & 28.59 & 27.60 & \textbf{33.39} & $+4.80$ \\
+SAMSum & M & 24.27 & 25.12 & 21.59 & 25.04 & \textbf{32.50} & 28.18 & 29.66 & $-2.84$ \\
+SAMSum & S & 25.63 & 25.35 & 27.35 & 24.11 & 28.55 & \textbf{31.75} & 30.95 & $-0.80$ \\
+\bottomrule\end{tabular*}
+\caption{Final validation scores for one run per method and setting. GLUE reports accuracy (\%) and SAMSum reports $100\times$ROUGE-L. Bold marks all row maxima. $\Delta$ is our score minus the strongest of the six baselines.}
 \label{nlp}\end{table*}
-We use the last recorded validation score for each run. The task comparison reports one run per method and setting. Methods within a setting can consume different amounts of the available budget. For each multi-round control, we pair the two policies by seed (2024--2026) and report means across the three seeds. The multi-round granularity and scheduling comparisons use separate runs, even when the task and budget coincide.
+We use the last recorded validation score for each run. The task comparison uses seed 2024 where recorded. Methods within a setting can consume different amounts of the available budget. For each multi-round control, we pair the two policies by seed (2024--2026) and report means across the three seeds. The multi-round granularity and scheduling comparisons use separate runs, even when the task and budget coincide.
 
 \subsection{What quality is reached under a budget cap?}
-Across the seven GLUE settings with matched round counts (Table~\ref{nlp}), FedMATRIX-LoRA finished ahead of the strongest included baseline in six and tied on IID SST-2. The median gap was 1.8 percentage points. The largest difference occurred on IID QNLI. With the same backbone on IID SST-2, the two best scores were equal at the reported precision. Thus the advantage varied across tasks even when clients drew examples from a common distribution.
+FedMATRIX-LoRA led in six of the seven GLUE settings with matched round counts and tied on IID SST-2 (Table~\ref{nlp}). The median gain over the strongest baseline was 1.8 percentage points. The largest gain, 6.2 points, came on IID QNLI, where both FedMATRIX-LoRA and the strongest baseline, HET, spent essentially the entire budget.
 
-The ordering changed on SAMSum. FedMATRIX-LoRA led on the IID split, while a rank-adaptive baseline led under mild length skew and the FAH variant led under severe skew. The rankings also depended on when the model was evaluated. Under mild skew, for example, FedMATRIX-LoRA reached 37.64 during training and finished at 29.66 on the ROUGE-L scale used here. We use the final score throughout the main comparison to keep the endpoint rule fixed across methods.
+The advantage did not extend uniformly to summarization. On SAMSum, FedMATRIX-LoRA led on IID data, while HET and FAH led under mild and severe length skew, respectively. These task comparisons evaluate complete systems. To understand what changes when we relax the grouping constraint itself, we next compare two variants of the same scheduler on QNLI.
 
 \subsection{What changes when projections are untied?}
-On QNLI, Matrix and Layer use the same local scoring rule, rank, optimizer, resource limits and cumulative budget cap. Unlike the fixed-client comparison in Section~\ref{sec:placement}, each policy can reselect clients in every round (Table~\ref{tab:qnli-placement}). Matrix chooses individual projections. Layer restricts the same allocation procedure to whole Q/K/V groups; it is not a reproduction of Fed-pilot.
+On QNLI, Matrix and Layer use the same local scoring rule, rank, optimizer, resource limits and cumulative budget cap. Unlike the fixed-client comparison in Section~\ref{sec:placement}, each policy can reselect clients in every round (Table~\ref{tab:qnli-placement}). Matrix chooses individual projections. Layer restricts the same allocation procedure to whole Q/K/V groups.
 
 \begin{table*}[t]\centering
 \begin{tabular}{llrrrrr}\toprule
@@ -220,11 +251,11 @@ Seed & Policy & Slots & Client visits & Slots/visit & V share (\%) & Final accur
 \caption{QNLI D1, 80 rounds, 4,800 cumulative slots, first 500 validation examples. A visit is a nonempty assignment to one client in one round; clients can recur. Means use three seeds, with sample standard deviations for accuracy.}
 \label{tab:qnli-placement}\end{table*}
 
-Independent selection improved mean final accuracy by 12.60 percentage points over whole-block allocation. Both policies spent essentially the entire budget, and all ten clients had feasible options in every round. The smallest paired accuracy gap was 10.8 points. Three paired runs establish the direction of both changes here, but cannot separate their individual effects.
+Matrix improved mean final accuracy by 12.60 percentage points over Layer, with a positive gap in each of three paired runs. Both policies spent essentially the full budget. What changed was how they used it.
 
-The same budget supported different patterns of training. With whole blocks, each additional block consumed three slots and exactly one went to a value projection. Independent selection devoted 95.83\% of its slots to value projections and assigned fewer slots per client visit. This allowed the server to schedule more visits. The comparison captures both changes together. The fixed-client study in Section~\ref{sec:placement} addresses the narrower question of where to spend twelve slots on an already selected client.
+Under Layer, one in every three slots goes to a value projection. Matrix devoted 95.83\% of its slots to values. It also assigned fewer slots per client visit (6.64 versus 8.15), allowing an average of 9.04 clients to participate per round instead of 7.44. At a fixed total cost, relaxing the grouping constraint thus changed both the distribution of updates within the model and the frequency of client participation.
 
-Averaging over the 80 rounds gives 9.04 participating clients per round under independent selection and 7.44 under grouping. A client can appear in many rounds, so this difference describes the frequency of participation. It leaves open how evenly updates were distributed across clients.
+Could the simple V-only rule from Section~\ref{sec:placement} reproduce this allocation? Updating all twelve values on every visit would allow at most $4{,}800/12=400$ visits. Matrix averaged 723.33. Even a policy restricted to values would have to choose which blocks to update to support that many visits. Thus even a strong preference for values leaves a scheduling problem.
 
 \begin{table*}[t]\centering
 \begin{tabular}{llrrr}\toprule
@@ -239,18 +270,23 @@ QQP & Joint & 9500 & 79.13 & 1517 \\
 \bottomrule\end{tabular}
 \caption{Scheduling on D1. Three-seed means of cumulative slots, final validation accuracy and modeled synchronization time, not measured end-to-end time.}
 \label{sched}\end{table*}
-On SST-2 we vary the scoring source and position calibration. Local scoring exceeded the server proxy by 0.13 points in mean final accuracy, and the mean decreased by 0.20 points when calibration was removed. In a separate CIFAR-100 diagnostic, Spearman correlation measures agreement between configurations ranked by score and by observed held-out loss reduction. The calibrated score reached 0.760 versus 0.748 for counting V projections alone (Appendix~\ref{vision}).
+\paragraph{How much does scoring matter?} On SST-2, replacing local scores with scores from a shared training subset lowered mean final accuracy by 0.13 points. Removing position calibration lowered it by 0.20 points (Table~\ref{tab:sstcheck}). These variants still choose individual projections and coordinate their allocation across clients. Their similar scores suggest that the precise ranking rule mattered little in this setting.
 
 \subsection{What does coordination save?}
-Table~\ref{sched} compares joint optimization with random feasible scheduling in a separate set of runs. The random policy visits clients in random order and chooses randomly among feasible entries in each client's menu. Within each seed the two policies start with identical first-round menus. Subsequent menus follow the training trajectory of the corresponding policy.
+A policy that admits more clients also risks waiting longer for the last one to finish. A client might be able to train six projections within the deadline but only three in the time that the other clients need. Can the server use this flexibility to shorten the round while keeping the amount of training comparable?
 
-At similar cumulative costs, joint scheduling reduced modeled time by 60.6--63.1\% across the three tasks. On QNLI, both policies used 4,799 slots on average, yet their modeled durations were 1,199 and 3,246 seconds. The budget counts all assignments, while synchronization depends on the slowest client in each round. Redistributing slots can therefore change waiting time substantially even when the total count stays fixed. Mean final accuracy favored joint scheduling by 0.07--1.27 points, although random scheduling reached higher mean peak accuracy on QNLI and SST-2. Joint scheduling shortened modeled time in all nine task--seed pairs, while final accuracy rose in five, tied in two, and fell in two.
+To isolate coordination, we allow both policies to select individual projections and vary only how the server distributes slots. The random policy visits clients in random order and samples feasible choices from their menus. Within each seed, the policies start with identical menus and then follow their own training trajectories.
+
+Joint scheduling reduced modeled synchronization time by 60.6--63.1\% across three tasks (Table~\ref{sched}). On QNLI, both policies used 4,799 slots on average, yet the modeled duration fell from 3,246 to 1,199 seconds. The budget counts updates across all clients, while each round waits for its slowest participant. Assigning fewer updates to that client can shorten the round without reducing the total number of updates.
+
+The time reduction held in all nine task--seed pairs. Mean final accuracy improved by 0.07--1.27 points, with mixed results across seeds. The clearest benefit was shorter modeled rounds at similar cost.
 
 \FloatBarrier
 \section{Conclusion}
-Selecting projections independently gave clients more ways to use a limited number of adapters. In the short QNLI study, much of the advantage over whole blocks was also attainable by updating value projections alone. Across federated rounds, independent selection changed both where updates occurred and how often clients participated. Joint scheduling further reduced modeled synchronization time at similar cumulative cost. A remaining question is whether a fixed preference for value projections can retain these benefits when the number of slots varies across clients and rounds.
+Choosing individual projections changes how far a limited adaptation budget can reach. With twelve slots, updating one value projection per block came close to independent selection on QNLI. When the budget was shared across clients, independent selection let the server update fewer projections per visit and involve more clients. Coordinating these choices also reduced modeled synchronization time. Who should train therefore depends on what each client can update. An open question is whether adapting only the number and location of value projections would retain the accuracy gains.
+
 \section*{Limitations}
-The main grid contains single runs with incomplete seed provenance. The controls cover three seeds, fixed rank and a small set of tasks and backbones. The memory constraint covers training, not peak profiling memory. Matrix cost excludes profiling and shared heads; modeled time does not measure end-to-end execution. Raw examples remain local, but scores and updates can reveal information. We provide no formal privacy guarantee.
+The task comparison uses single runs and some seeds are unknown. The controls cover three seeds, fixed rank and a small set of tasks and backbones. The memory constraint covers training, not peak profiling memory. Matrix cost excludes profiling and shared heads; modeled time does not measure end-to-end execution. Raw examples remain local, but scores and updates can reveal information. We provide no formal privacy guarantee.
 \bibliography{fedmatrix_acl}
 \appendix
 \section{Selection and coordination}\label{app:dp}
@@ -361,15 +397,13 @@ which is the claimed bound. For the full effective bias, define the remaining lo
 \end{proof}
 
 \section{Protocols and endpoints}\label{app:protocol}
-The reference implementation uses RoBERTa-base \citep{liu2019roberta}, DeBERTa-v3-large \citep{he2023debertav3} and OPT-1.3B \citep{zhang2022opt}. The paired language controls use AdamW at $10^{-5}$, batch size 16, at most 50 steps in one epoch and $\lambda=0.05$. The position exponent is one plus 1.5 for sentence pairs and an additional 0, 1 or 2 for IID, moderate or severe skew. The modeled clients have 40/25/15 GiB in proportions 6:3:1, a compute coefficient of 0.8--2 seconds, bandwidth of 5--50 MB/s and a 200-second deadline. Training used A800 GPUs.
+We use RoBERTa-base \citep{liu2019roberta}, DeBERTa-v3-large \citep{he2023debertav3} and OPT-1.3B \citep{zhang2022opt} on A800 GPUs. Paired language controls use AdamW ($10^{-5}$), batches of 16, one epoch capped at 50 steps and $\lambda=0.05$. The exponent $\rho$ starts at 1, adds 1.5 for sentence pairs and adds 0, 1 or 2 for IID, moderate or severe skew. The simulator uses 40/25/15 GiB clients (6:3:1), 0.8--2 s per projection, 5--50 MB/s and a 200 s deadline.
 
-Paired QNLI rounds have capacity $10\times36$. Active clients select 1--36 projections, in multiples of three for Layer-Level. At rank eight, the reference simulator assigns 540 MiB of fixed memory, 576.5625 MiB per target and 96 MiB per retained suffix position. These are model coefficients, not measured allocations.
+In the paired multi-round QNLI controls, round capacity is $10\times36$. Active clients train 1--36 projections, in multiples of three for Layer. Rank-eight memory coefficients in MiB are $M_i^0=540$, $q_i=576.5625$ and $a_{ij}=96$. The multi-round QNLI and scheduling controls reserve 256 training examples before partitioning. Within each seed Matrix and Layer share the split and evaluation loader and train the classifier. Mean peak accuracies are 76.87\% and 65.80\%, respectively.
 
-The multi-round QNLI granularity controls and scheduling controls reserve 256 training examples before partitioning. Matrix and Layer share the split within each seed, train the classifier alongside selected adapters and use the same evaluation loader. Their mean best validation accuracies across seeds are 76.87\% and 65.80\%, respectively. The proxy comparison on SST-2 uses only reserved training data for scoring. We use the corrected calibration-off runs, not historical runs in which disabling calibration could not be verified.
+The SST-2 proxy uses reserved training data. Table~\ref{tab:sstcheck} uses verified calibration-off runs. The older HeLLo proxy used the first 32 examples of the evaluation source, so disjointness cannot be established. HET and FAH simulate resource costs without establishing low-bit execution. Some QQP and IID SAMSum seeds are unknown.
 
-SAMSum uses greedy decoding with prompts truncated to 256 tokens and up to 64 new tokens. The evaluation routine normalizes predictions and references before computing ROUGE-L on at most eight batches. The optimizer can include embeddings and task heads outside the adapter count. The archive does not establish their transmitted size or weight tying per run.
-
-HET and FAH do not establish physical low-bit execution. HeLLo denotes the proxy-scored layer baseline. Historical QQP and IID SAMSum have incomplete seed records. CIFAR-100 uses ViT-base, 180 rounds and caps of 7,200 for IID and D1, 12,000 for D.1 (concentration 0.1). The historical server proxy drew from the first 32 examples of the evaluation source. Per-run IDs and checkpoints are insufficient to reconstruct disjoint evaluations.
+SAMSum uses greedy decoding (256 prompt tokens, up to 64 new tokens) and normalizes predictions and references before scoring. Embeddings and heads may be trained outside the slot budget. Per-run transmission sizes and weight tying are unknown. CIFAR-100 uses 180 rounds and caps of 7,200 for IID and D1 or 12,000 for D.1 ($\alpha=0.1$).
 \begin{table}[!htbp]\centering\small
 \begin{tabular}{lcc}\toprule
 Policy & Final & Best \\
@@ -379,15 +413,15 @@ Server-Proxy & $90.47\pm0.81$ & $90.80\pm0.87$\\
 No-Depth & $90.40\pm0.53$ & $90.67\pm0.64$\\
 Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$\\
 \bottomrule\end{tabular}
-\caption{SST-2 D1, cap 7,200, accuracy (\%), three-seed mean and sample SD. Full denotes the complete policy. The archived layer control is shown separately from the corrected calibration comparison.}
+\caption{SST-2 D1, cap 7,200, accuracy (\%), three-seed mean and sample SD. Full is the complete policy. Layer-Level is an archived control.}\label{tab:sstcheck}
 \end{table}
 
 \subsection{Short QNLI comparison}\label{app:probe}
-For each seed we reserve 1,600 training examples before partitioning and train all Q/K/V adapters and the classifier for 100 steps to obtain a shared starting point for clients 0--4. All 15 triples were feasible and no Matrix mask equaled V-only. For each client we subtracted the control's loss reduction from Matrix's, then averaged over five clients per seed. In units of $10^{-6}$, Matrix minus Layer was 202.30, 391.47 and 237.85 for seeds 2024--2026 ($277.21\pm100.54$, mean and sample SD). Matrix minus V-only was 1.63, 17.37 and 4.56 ($7.86\pm8.37$). All 15 Matrix--Layer pairs were also in the three-way comparison.
+Per seed, 100 steps on 1,600 reserved training examples initialize all Q/K/V adapters and the classifier for clients 0--4. All 15 triples were feasible. For seeds 2024--2026 the five-client mean differences ($10^{-6}$) were 202.30, 391.47 and 237.85 against Layer ($277.21\pm100.54$, mean and sample SD) and 1.63, 17.37 and 4.56 against V-only ($7.86\pm8.37$).
 
 \section{Local scores on CIFAR-100}\label{vision}
-On CIFAR-100 with ViT-base \citep{krizhevsky2009cifar,dosovitskiy2021vit}, each pair uses identical local scores and 12 rank-eight projections. Unselected adapters remain in the forward pass but are frozen. Across 90 client, seed, partition and checkpoint combinations, independent masks scored higher in 90 pairs and reduced held-out loss more in 82 after 20 steps. All 18 seed-level averages were positive. V count and block coverage coincided in every independent mask (mean 10.02 versus four for groups). Modeled memory was 0.71 GB higher on average despite equal parameter counts.
-\begin{table}[!htbp]\centering\small
+On CIFAR-100 with ViT-base \citep{krizhevsky2009cifar,dosovitskiy2021vit}, each pair uses identical local scores and 12 rank-eight projections. Unselected adapters remain in the forward pass but are frozen. Across 90 client, seed, partition and checkpoint combinations, independent masks scored higher in 90 pairs and reduced held-out loss more in 82 after 20 steps. All 18 seed-level averages were positive. V count and block coverage coincided in every independent mask (mean 10.02 versus four for groups). Modeled memory was 0.71 GB higher on average despite equal parameter counts.\par
+\begin{table}[!tbp]\centering\small
 \begin{tabular}{llc}\toprule
 Split & State & Local gain \\
 \midrule
@@ -400,7 +434,7 @@ Dir. $0.1$ & Warm-up & $+0.03412\pm0.00757$ \\
 \bottomrule\end{tabular}
 \caption{Local Matrix minus Layer loss reduction. Average five clients per seed, then report mean and sample SD over three seeds.}
 \end{table}
-\begin{table}[!htbp]\centering\small
+\begin{table}[!tbp]\centering\small
 \begin{tabular}{lrrr}\toprule
 Pool & Raw & Calibrated & V count \\
 \midrule
@@ -433,7 +467,7 @@ Task & Split & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
 \begin{tabular}{llrrrrr}\toprule
 Task & Seed & Policy & Final & Best & Cost & Modeled s \\
 \midrule\csname @@input\endcsname seeds.tex \bottomrule\end{tabular}
-\caption{Scheduling controls, accuracy in percent. QNLI and SST-2 run for 80 rounds, QQP for 50. Full denotes joint optimization.}
+\caption{Scheduling controls. Full denotes joint optimization. Accuracy is in percent. Random scheduling reached a higher mean peak accuracy on QNLI and SST-2.}
 \end{table*}
 \begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig4_vision_curves.pdf}\caption{CIFAR-100 archived accuracy versus cumulative cost (top) and modeled time (bottom).}\end{figure*}
 \begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig5_nli_curves.pdf}\caption{MNLI, QNLI archived accuracy versus cumulative cost (top) and modeled time (bottom).}\end{figure*}
