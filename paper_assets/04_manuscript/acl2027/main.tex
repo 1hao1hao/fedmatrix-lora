@@ -13,206 +13,209 @@
 \begin{document}
 \maketitle
 \begin{abstract}
-In federated fine-tuning, a client may have enough memory to train only a few low-rank adapters. Selecting entire Transformer blocks forces the query, key, and value projections in each chosen block to be updated together. We study what changes when clients can update these projections independently at a fixed rank. FedMATRIX-LoRA scores projections using local gradients, constructs feasible sets for each client, and jointly selects clients and sets under a shared budget and a synchronization deadline. In a 20-step QNLI study with twelve adapters per client, independent selection reduced held-out loss more than whole-block selection. Updating only value projections came close to independent selection. Over 80 rounds, independent selection changed both placement and participation. At the same budget cap, it improved mean final QNLI validation accuracy by 12.60 percentage points over whole blocks across three seeds. Joint scheduling reduced modeled synchronization time by 60.6--63.1\% relative to random feasible scheduling on three language tasks.
+Federated fine-tuning lets clients adapt a shared language model to their own data, but some clients can train only a small fraction of its low-rank adapters. Assigning entire Transformer blocks ties together projections that may differ in value to a client. We introduce FedMATRIX-LoRA, which lets each client choose individual projections at a fixed rank. Clients use local gradients to identify promising updates and group them into configurations that fit their devices. The server can then divide the budget among more clients by assigning fewer projections to each. Across seven language understanding settings, FedMATRIX-LoRA attained the highest final validation accuracy in six and tied for first in one. In a controlled comparison on QNLI, independent selection enabled more clients to participate per round with nearly the same number of adapter updates and improved mean final validation accuracy by 12.60 percentage points over whole-block selection.
 \end{abstract}
+
 \section{Introduction}
-Organizations can jointly adapt a language model without pooling their examples through federated learning \citep{mcmahan2017communication,kairouz2021advances}. Yet each participant must still fit training into its own device memory and return an update before the server synchronizes. In each round, participating clients start from a shared model, train on their own examples, and return updates for aggregation. In the synchronous setting we study, the slowest participating client determines when the next round can begin. Low-rank adaptation (LoRA) freezes the pretrained weights and learns small factors at selected projections \citep{hu2022lora}. Each adapter consists of two small matrices whose product modifies a frozen projection. The rank sets the inner dimension of this product. What should a client update when even this smaller training workload exceeds its resources?
 
-Lowering the rank reduces the size of the factors and optimizer states. Backpropagation also uses intermediate activations. With the same projections active, a smaller rank can leave much of the path through which gradients must travel unchanged. Fed-HeLLo instead allocates trainable layers according to client resources and a server-side importance estimate \citep{zhang2025fedhello}. This changes where adaptation occurs, but still couples the projections within a selected layer.
+Language data often reside with the organizations that collect them. A group of organizations may want to adapt a common language model while keeping their documents local. Federated learning makes this possible by exchanging model updates \citep{mcmahan2017communication,kairouz2021advances}. In each round, a server sends the current model to participating clients. Each client trains on its own examples and returns an update. The server combines these updates to produce the next shared model.
 
-With a budget of twelve rank-eight adapters, a client can update the query, key, and value projections in four Transformer blocks. These projections produce the queries (Q), keys (K), and values (V) used in attention. One slot counts one rank-eight projection update by one client in a round. The client could instead update the value projection in all twelve blocks. Both choices train the same number of adapter parameters when the projections have equal dimensions, yet they distribute the updates very differently. How much does a client gain from choosing these projections independently?
+Training every weight of a language model can exceed a client's memory and make updates expensive to transmit. Low-rank adaptation (LoRA) freezes the pretrained weights and learns a small correction to selected weight matrices \citep{hu2022lora}. At each selected matrix, two trainable factors form an \emph{adapter}. Their shared inner dimension, the rank, controls how many parameters the client trains and sends back.
 
-Two decisions follow from this example. First, which projections would help a particular client? The same global adapter can produce different gradients on clients with different mixtures of examples. A ranking computed on one shared dataset may therefore overlook updates that matter locally. Second, which of these updates can the clients carry out together? Even at equal rank, the earliest selected projection affects the activations retained during training. Across clients, the same number of selected projections can also lead to very different waiting times.
+One way to accommodate a smaller device is to reduce the rank. This saves space for trainable parameters and optimizer states. Training also stores intermediate activations for the backward pass. If the same adapters remain active, lowering their rank can leave much of this memory cost unchanged. Fed-HeLLo addresses this problem by choosing which layers each client trains according to device resources and layer importance \citep{zhang2025fedhello}. The earliest trainable layer then determines how far gradients must travel back through the model.
 
-We propose FedMATRIX-LoRA. Each client uses a local minibatch to score candidate projections and identifies the best feasible set for each update count. The server can then compare spending another slot on an active client with admitting a different client. Keeping these alternatives available until scheduling makes the decision about who participates depend on what each client can update.
+Choosing a layer still leaves open which matrices within it to update. Within a Transformer block, separate matrices project each token representation into a query (Q), a key (K), and a value (V). Queries and keys determine which tokens receive attention, while values carry the information combined by attention. A policy that selects these projections together spends part of a client's budget on Q and K whenever it selects V. That same budget could update value projections in other blocks.
 
-In an 80-round comparison on Question-answering Natural Language Inference (QNLI), independent selection reached 76.07\% mean final validation accuracy versus 63.47\% with whole blocks. What accounts for this difference? Allowing a client to update two projections without paying for a third can change who trains in a round. We first hold clients and update counts fixed to study placement. We then allow the server to allocate a shared budget, so that both placement and participation can change.
+Does this flexibility matter for learning? In a controlled comparison on the sentence-pair task QNLI, clients that could choose projections independently usually reduced loss on held-out examples more than clients restricted to complete blocks (Figure~\ref{fig:place}). A simple policy that updated V throughout the network came close to independent selection. When a device can afford only a few of those updates, which ones should it keep?
 
+Local data can change which updates matter most. Consider two organizations solving the same text classification task with different mixtures of documents. A projection that helps distinguish frequent examples at one organization may have little influence on the loss at the other. A single ranking of projections can miss these differences. We therefore estimate the value of each update from the data of the client that would perform it.
+
+Clients also differ in how many updates they can afford. Under a shared budget, giving one client another adapter can leave too little capacity to involve a second client. For example, if a round can accommodate four projections, a rule that requires complete Q/K/V groups can admit at most one client. Independent selection could assign two projections to each of two clients. A server that fixes the participants first cannot weigh this choice against the value of the updates available on each device.
+
+We introduce \textbf{FedMATRIX-LoRA}. For each feasible number of updates, a client identifies the highest-scoring set of projections it can train. The server chooses among these alternatives across clients. After local training, each projection receives updates from the clients that trained it. This allows clients with different data and resources to contribute to a common model.
+
+This connection between placement and participation leads to three contributions.
 \begin{itemize}
-\item We compare independent, whole-block and value-only updates on the same clients. We then show how independent selection changes both the projections updated and the number of clients that can train under a shared budget.
-\item We formulate joint client and projection selection under memory, budget, and latency constraints and give an exact solution for the stated additive utility and count-based latency model.
+\item We identify a cost of grouping Q, K, and V. At a fixed parameter budget, clients can forgo useful updates in other blocks. We measure this effect against both grouped and value-only policies.
+\item We develop a client-specific allocation method that combines local importance scores, memory constraints, and a shared budget with aggregation at each projection.
+\item We separate the effect of missing projections from that of relying on a subset of clients in an optimization bound. Across language tasks, we evaluate model quality and examine how finer choices affect participation.
 \end{itemize}
 
 \section{Related Work}
-\paragraph{What is selected?} AdaLoRA \citep{fm_adalora2023} distributes a rank budget among weights, changing the capacity available to each update. FISH \citep{fm_fish2021} uses gradient masks to select individual parameters for training. WeightLoRA \citep{veprikov2026weightlora} selects adapters during centralized fine-tuning, whereas FSLoRA \citep{fang2026fslora} updates submatrices within the factors in federated training. We keep the rank fixed to separate the choice of location from the size of an adapter. Our unit of selection is a projection together with its complete pair of rank-eight factors. Within one attention block, a client can update the value projection while leaving its query and key projections unchanged.
+\paragraph{Parameter-efficient fine-tuning.}
+Methods for reducing the number of trainable parameters differ in what they select. FISH selects individual parameters using gradient information \citep{fm_fish2021}. AdaLoRA allocates rank across weight matrices \citep{fm_adalora2023}, and FSLoRA updates parts of the low-rank factors in federated training \citep{fang2026fslora}. WeightLoRA already treats adapters at individual projections as independent choices during centralized fine-tuning \citep{veprikov2026weightlora}. In a federation, the same projection can compete for resources on several devices. We keep the rank fixed and let each client assess the value of training the full adapter at that projection.
 
-\paragraph{Who decides?} HETLoRA \citep{cho2024hetlora} varies rank across clients, while FAH-QLoRA \citep{gao2025fah} adapts both rank and quantization to device resources. Fed-HeLLo \citep{zhang2025fedhello} estimates layer importance at the server. A server ranking can accommodate different device capacities without distinguishing how clients value a projection. GMFL \citep{huang2026gmfl} freezes layers globally, while iFLoRA \citep{wang2026iflora} freezes matrices that have stabilized during training. Here the score comes from the client that would perform the update. As a result, two clients can train different projections within the same block in the same round.
+\paragraph{Heterogeneous federated LoRA.}
+HETLoRA varies rank across clients \citep{cho2024hetlora}, FAH-QLoRA adapts rank and quantization \citep{gao2025fah}, and LEGEND jointly considers tuning depth and rank \citep{liu2025legend}. Fed-HeLLo also varies trainable locations across devices. Its FIM-HLA strategy estimates layer importance on the server \citep{zhang2025fedhello}. Our clients score individual projections on their own examples, so two devices of equal capacity can prefer different updates within a block.
 
-\paragraph{Which decisions interact?} Fed-pilot \citep{fm_fedpilot2025} optimizes a block-indexed allocation under each client's memory limit. Our server must also divide a shared budget among clients and account for the time they spend waiting for one another. The choice of what to train can differ from what to share. FedLoVA \citep{khazaei2026fedlova} updates both Q and V locally but shares only V. Our V-only control updates only V and the common classifier in a short local comparison without federated aggregation. In joint scheduling, participation depends on the alternatives available to other clients. A projection can be useful and affordable on one client yet still be omitted if assigning those slots elsewhere yields higher joint utility at a shorter round duration.
+The source of the score also distinguishes our approach from methods that track model stability. GMFL uses global updates to identify layers to freeze \citep{huang2026gmfl}. At a finer granularity, iFLoRA temporarily freezes matrices whose updates have stabilized \citep{wang2026iflora}. We ask which updates a particular client can usefully make with its current resources. This choice also differs from deciding what to communicate. For example, FedLoVA trains Q and V locally and shares only V \citep{khazaei2026fedlova}.
 
-\section{Which Projections Should a Client Update?}\label{sec:placement}
-For each frozen projection $W_j$, selecting target $j$ trains factors $A_j,B_j$ of inner dimension $r$ in $W_j+B_jA_j$. For block $b$, let $G_b$ index its query, key and value (Q/K/V) projections. A layer policy requires $S\cap G_b\in\{\emptyset,G_b\}$ for the selected set $S$. Independent selection removes this constraint. With $|S|=12$, it permits both examples in Figure~\ref{fig:place}. Among 36 query, key, and value projections in twelve blocks, there are 495 ways to select four complete blocks. Allowing any twelve projections gives more than a billion choices before resource constraints apply. A larger search space can increase the best attainable score. Whether that translates into lower loss on unseen examples is an empirical question.
+\paragraph{Resource-aware federated fine-tuning.}
+Fed-pilot formulates the choice of trainable blocks under each client's memory limit as a knapsack problem \citep{fm_fedpilot2025}. A client can have several useful configurations that fit in memory. Which one to use also depends on what other clients could do with the same budget. We retain these alternatives until the server can compare them across clients. This coupling gives the unit of selection a second role. It determines how finely the server can divide work among clients, even when the total number of trainable parameters stays fixed.
 
+\section{Motivation for Matrix-Level Adaptation}\label{sec:placement}
 \begin{figure*}[t]
 \centering\includegraphics[width=\linewidth]{placement.pdf}
-\caption{Illustrative twelve-slot selections (left) and paired QNLI differences in held-out cross-entropy reduction after 20 local steps (center and right). Circles denote clients. Diamonds average five clients within a seed. Positive values favor Matrix. Both panels show Matrix minus the indicated policy. The right panel uses a finer vertical scale.}
+\caption{Two ways to place twelve adapters (left) and the additional reduction in held-out cross-entropy from Matrix relative to Layer (center) and V-only (right) on QNLI. Circles show paired client differences and diamonds average five clients per seed. Positive values favor Matrix. The right panel uses a finer vertical scale.}
 \label{fig:place}
 \end{figure*}
 
-For the short comparison in Figure~\ref{fig:place}, we use RoBERTa-base with rank-eight adapters and a separate QNLI partition drawn with Dirichlet concentration $\alpha=1$. Within each seed, five clients start from a common warm start and each holds out 10\% of its private examples before scoring or training. Each policy selects twelve projections. Matrix and Layer maximize the sum of the same local importance scores from Section~\ref{sec:score} over feasible sets, but Layer must take four complete Q/K/V groups. V-only takes one V per block. All adapters remain in the forward pass; unselected adapters are frozen. Each policy trains the selected adapters and the same classifier with matched batches and dropout seeds.
+Consider a client adapting a twelve-block Transformer. With enough parameters for twelve equal-size adapters, the client can train Q, K, and V in four blocks, or it can train V in every block (Figure~\ref{fig:place}, left). Choosing projections independently permits either configuration and also lets the client combine projections of different types across blocks. A larger set of choices is useful only if the client can identify updates that improve performance on unseen examples.
 
-We measure how much each policy reduces cross-entropy on the client's held-out examples over 20 local steps. Figure~\ref{fig:place} pairs policies on the same client and starting model. A positive difference means that Matrix reduced loss more than the comparison policy.
+We compare three policies on QNLI, where the model predicts whether a sentence contains the answer to a question. For each client, we fix the starting model, training examples, and number of trainable adapter parameters. \textsc{Matrix} selects individual projections and \textsc{Layer} selects complete Q/K/V groups. Both maximize the sum of the same local importance scores (Section~\ref{sec:score}). \textsc{V-only} selects V in every block. We measure the decrease in cross-entropy on examples that the client set aside before scoring and training (Appendix~\ref{app:probe}).
 
-Matrix reduced loss more than Layer in 14 of 15 client--seed pairs. The difference was positive on average for every seed. Yet the picture changed when we replaced Layer with V-only. The mean advantage shrank from $2.77\times10^{-4}$ to $7.86\times10^{-6}$, and only 9 of 15 pairs favored Matrix (Appendix~\ref{app:probe}).
+Matrix reduced held-out loss more than Layer in 14 of 15 client--seed pairs. The gap was positive on average for each seed. Against V-only, the mean gap shrank by a factor of about 35, even though Matrix chose a different set in every comparison. One possible explanation is that V-only spreads updates across all twelve blocks. These policies differ in both the type of projection and the number of blocks reached. Appendix~\ref{vision} examines the same grouping constraint in a vision model.
 
-What makes V-only a strong alternative here? With twelve slots it reaches every block, whereas Layer reaches only four. Matrix and V-only chose different projections in all 15 cases but achieved similar mean loss reductions. Much of the benefit of relaxing whole-block selection was therefore accessible with a simple rule at this particular budget.
+The strong performance of V-only suggests a simple policy for clients that can afford to reach every block. If the client can update only a subset of the value projections, it still has to decide which blocks to adapt. Local data can inform that decision, but the number of affordable updates depends on device memory and the budget available to other clients. We address these two parts of the problem together.
 
-The rule leaves a decision unresolved when a client can afford fewer than twelve slots. Even if it updates only values, which blocks should it choose? The answer depends on the client's data and on how many slots the server assigns to it. We address these two decisions together.
+\section{FedMATRIX-LoRA}\label{sec:method}
+Figure~\ref{fig:framework} follows one communication round. A client first estimates how useful each projection is for its local examples. It then finds a feasible set of projections for each number of updates it could perform. The server can now compare allocating one more update to an existing participant with inviting another client. The chosen clients train their assigned adapters, and the server combines the returned factors separately for each projection.
 
-\section{FedMATRIX-LoRA}
 \begin{figure*}[t]
 \centering\input{architecture}
-\caption{FedMATRIX-LoRA. DP: dynamic programming. MCKP: multiple-choice knapsack problem.  Q/K/V are projection candidates; OPT also uses the output and two feed-forward projections (O, F1, F2). Scaling requires only maxima; the centralized simulator caches score vectors.}\label{fig:framework}
+\caption{One round of FedMATRIX-LoRA. Each client builds a menu of feasible updates. The server chooses one entry per client, including the option to sit out. DP denotes dynamic programming and MCKP denotes a multiple-choice knapsack problem. The candidate projections depend on the backbone. OPT also includes the attention output (O) and two feed-forward projections (F1, F2).}
+\label{fig:framework}
 \end{figure*}
-\subsection{Local importance scores}\label{sec:score}
-Figure~\ref{fig:framework} illustrates one round. Clients start from the same global adapter, but their local examples can induce different loss gradients for the same projection. We therefore score each projection using one minibatch from the client that would update it. The scores tell us which updates the client favors. Memory limits determine which combinations it can train, and a shared round budget couples these choices across clients.
 
-Let $\theta$ collect the adapters and shared task modules. For $N$ clients the empirical objective is $F(\theta)=N^{-1}\sum_i F_i(\theta)$, where $F_i$ averages losses over local examples. At a refresh, client $i$ evaluates all $L$ candidates at the current global state on one batch with mean loss $f_i$. In candidate order, set
+\subsection{Local Importance Scores}\label{sec:score}
+Let $\theta$ collect the LoRA factors and shared task parameters. Our objective is $F(\theta)=N^{-1}\sum_{i=1}^{N}F_i(\theta)$, where $F_i$ is the average loss on client $i$'s data. At each candidate projection $j$, LoRA replaces a frozen weight $W_j$ by $W_j+B_j A_j$ in the forward pass. Selecting this projection allows the client to train both factors.
+
+A direct way to assess an adapter would be to train it briefly and measure the change in local loss. Repeating this for every candidate would require many separate training runs. Instead, consider a small step along the negative gradient of just one adapter. To first order, the decrease in loss is the step size times the squared norm of that gradient. One backward pass with all adapters active gives this quantity for every candidate. Even from the same global state, clients with different examples can obtain different rankings.
+
+A single minibatch provides a noisy view of local preferences. Model structure offers a second source of information that clients can share. LEGEND reports favorable accuracy and resource trade-offs for adaptation in later layers in its experiments \citep{liu2025legend}. We use this observation to give later candidates a shared advantage in the score. Fixing a cutoff layer would discard earlier candidates even when their gradients are large on one client's examples. A multiplicative weight lets the local evidence override this preference.
+
+At a refresh, let $f_i$ denote the mean loss on one local minibatch and let $j$ index the $L$ candidates in model order. We compute
 \begin{align}
-h_{ij}&=\nabla_{(A_j,B_j)}f_i,\quad d_j=(j-1)/(L-1),\\
-s_{ij}&=(1+d_j)^\rho\|h_{ij}\|^2 .
+h_{ij}&=\nabla_{(A_j,B_j)}f_i,\quad d_j=(j-1)/(L-1),\label{eq:grad}\\
+s_{ij}&=(1+d_j)^\rho\|h_{ij}\|^2 .\label{eq:score}
 \end{align}
-For a small step along the negative gradient of one adapter, the first-order decrease in minibatch loss is proportional to its squared gradient norm. A single backward pass with all adapters active gives this quantity for all candidates. The gradient term depends on the client's examples. The position multiplier expresses a preference shared across clients. Here $d_j$ is the normalized index of projection $j$ and $\rho$ controls the strength of the position multiplier (Appendix~\ref{app:protocol}). The squared gradient of a batch mean is a Fisher-inspired heuristic, not the mean of squared per-example gradients. The index follows candidate order rather than physical block depth, so projections in one block can receive different weights.
-\paragraph{What does grouping cost?}
-Let $f$ be the loss on a fixed local minibatch, $h_j$ its
-gradient with respect to the LoRA factors at projection $j$,
-and $w_j=(1+d_j)^\rho$. For a feasible subset $S$, define
-$U(S)=\sum_{j\in S}w_j\|h_j\|^2$.
-For a perturbation $u$ of the LoRA factors and $t>0$, completing the square gives
+The multiplier is common to clients and $\rho$ controls its strength. The index $d_j$ follows candidate order, so even projections in the same block can receive different weights. For example, the last candidate receives $2^\rho$ times the weight of the first. The first still ranks higher if its squared gradient norm exceeds that of the last by a factor greater than $2^\rho$. A projection with zero gradient retains a zero score at any position. Appendix~\ref{app:protocol} gives the refresh schedule and the choice of $\rho$.
+
+\paragraph{The cost of grouping.}
+Suppose the Q/K/V scores of two blocks are $(1,1,9)$ and $(1,1,8)$ and any three projections fit. Taking a complete block yields at most 11. Selecting the two value projections and one other projection yields 18. If the three highest scores belonged to one feasible block, both rules would tie. What matters is how high-scoring projections are distributed across blocks.
+
+Formally, write $G_b$ for the Q/K/V projections in block $b$. Grouping imposes the restriction $S\cap G_b\in\{\emptyset,G_b\}$ on every selected set $S$. Removing this restriction allows the client to exchange a single projection while keeping all other selected projections fixed.
+
+To connect this example to a local change in loss, fix one client and minibatch, omit $i$, and write $w_j=(1+d_j)^\rho$. For a set $S$ define $U(S)=\sum_{j\in S}w_j\|h_j\|^2$. Consider a hypothetical change $u$ to the selected factors. We approximate the decrease in loss by its linear term and penalize large changes. With scale $t>0$, completing the square gives
 \begin{equation}
 \begin{aligned}
-\max_{u:\,u_{S^c}=0}\
- &\sum_{j\in S}\left(-h_j^\top u_j
- -\frac{\|u_j\|^2}{2t w_j}\right)\\
+\max_{u:\,u_{S^c}=0}\quad
+ &\sum_{j\in S}\left(-h_j^\top u_j-\frac{\|u_j\|^2}{2t w_j}\right)\\
  &=\frac{t}{2}U(S).
-\end{aligned}
+\end{aligned}\label{eq:local}
 \end{equation}
-The maximizer has $u_j=-t w_jh_j$ on $S$.
-Let $S_m$ and $S_g$ maximize $U$ over independent and
-grouped selections of the same size under identical
-resource limits. Every grouped choice is feasible for
-independent selection, so $U(S_m)\ge U(S_g)$.
-The inequality is strict if a swap feasible under independent selection replaces
-a projection in $S_g$ by one outside $S_g$ with a higher score.
+The maximizing step is $u_j=-t w_jh_j$ on $S$. For the same size and resource limits, independent selection admits every grouped choice. Thus its best set $S_m$ satisfies $U(S_m)\ge U(S_g)$ for the best grouped set $S_g$. A feasible exchange of a lower-scoring projection in $S_g$ for a higher-scoring one outside it makes the inequality strict. Appendix~\ref{app:dp} relates this local approximation to the change in loss on the same batch. Section~\ref{sec:placement} evaluates the separate question of improvement on held-out examples after training.
 
-Consider two blocks with illustrative query, key, and value scores of $(1,1,9)$ and $(1,1,8)$. Suppose that any three projections fit in memory and meet the deadline. The best complete block scores 11. Independent selection can keep both value projections and one other projection, reaching 18. If the three largest scores already belonged to one feasible block, the two rules would tie. The gain in the local objective thus depends on how high scores are distributed across blocks.
+\subsection{Feasible Configurations}\label{sec:menu}
+A ranking alone leaves two decisions unresolved. The highest-scoring projections may exceed the client's memory limit, and the client does not yet know its share of the budget. We therefore keep a choice for every feasible number of updates.
 
-The score is additive in this model. Appendix~\ref{app:dp} bounds the same-batch remainder. This comparison explains the local selection rule. The held-out comparison in Section~\ref{sec:placement} asks whether its advantage persists after multiple AdamW steps \citep{loshchilov2019adamw}.
-
-\subsection{Feasible configurations}
-For scaling, the server need only collect client maxima and broadcast $G=\max_{i,j}s_{ij}$, using $G=1$ if the maximum is at most $10^{-9}$. The centralized simulator caches each score vector. The configuration utility is
+One slot represents one client training one fixed-rank adapter in one round. To compare the value of a slot across clients, we put all configurations on a common scale. Clients report their maximum scores. The server broadcasts $G=\max_{i,j}s_{ij}$, with a fallback of $G=1$ when the maximum is at most $10^{-9}$. A configuration $S$ has utility
 \begin{equation}
-V_i(S)=\sum_{j\in S}v_{ij},\quad v_{ij}=1+9s_{ij}/G.
+V_i(S)=\sum_{j\in S}v_{ij},\qquad v_{ij}=1+9s_{ij}/G.
+\label{eq:util}
 \end{equation}
-For two sets of the same size, the constant terms cancel when their utilities are compared. Across different sizes, every additional slot contributes a base value of one. This distinction matters when the server weighs an extra slot against a longer round. Clients compute missing scores immediately and refresh them on odd rounds.
+The base value of one rewards using an additional slot when the server trades utility against waiting time. At any fixed count it cancels in comparisons, so the client can use the ranking from Eq.~\eqref{eq:score}. The shared divisor preserves differences in score magnitude across clients.
 
-Write $c=|S|$ for rank-eight slot cost. For a nonempty selection the memory and latency models are
+For projections of identical shape, each slot covers the same number of adapter parameters. For different shapes, slot counts approximate the workload. For $c=|S|>0$, we model training memory and the combined time for training and communication as
 \begin{align}
 M_i(S)&=M_i^0+q_i c+\sum_{j=\min S}^L a_{ij},\label{eq:mem}\\
 T_i(S)&=c(p_i+2b_i/B_i).\label{eq:time}
 \end{align}
-Here $M_i^0$ is fixed memory, $q_i$ the parameter and optimizer allowance per projection, and $a_{ij}$ retained activation memory. An earlier first update extends the backward path. The second equation charges compute $p_i$ and a round trip of $b_i$ bytes each way at bandwidth $B_i$ per projection. Counting approximates comparable projections; equal rank alone does not equalize different shapes.
+Here $M_i^0$ is fixed memory, $q_i$ accounts for parameters and optimizer states per adapter, and $a_{ij}$ represents retained activations. Moving the earliest selected projection toward the input extends the backward path. Two configurations with the same number of adapters can therefore require different amounts of memory. The time model charges computation $p_i$ and transmission of $b_i$ bytes each way at bandwidth $B_i$ per adapter.
 
-For memory capacity $m_i$, deadline $D$ and positive count bounds $\ell_i,u_i$, the feasible family is
+Given memory $m_i$, deadline $D$, and allowed positive counts from $\ell_i$ to $u_i$, the feasible sets are
 \begin{equation}
 \begin{split}
 \mathcal F_i=\{\emptyset\}\cup\{&S\subseteq[L]:\ \ell_i\le |S|\le u_i,\\
 &M_i(S)\le m_i,\ T_i(S)\le D\}.
-\end{split}
+\end{split}\label{eq:feas}
 \end{equation}
-An inactive client has zero cost, utility and modeled latency.
+The empty set uses no slots and has zero utility and time.
 
-Consider the 36 candidates in the QNLI model. Updating all three projections in each of the first seven blocks costs 21 slots. Updating them in the last seven blocks costs the same. The earliest selected index moves from 1 to 16, shortening the retained suffix by 15 positions. With the coefficients in Appendix~\ref{app:protocol}, this saves 1,440 MiB of modeled memory. The two estimates are 15.73 and 14.32 GiB, respectively. Only the latter fits the memory budget of a 15 GiB client, although both have the same modeled latency.
+\paragraph{One configuration per count.}
+Among feasible sets of a given size, the one with highest utility can replace any other in a server assignment. The replacement still fits local memory and leaves both slot use and modeled latency unchanged. Keeping just these maximizers and the empty set therefore preserves the optimal server objective. We call this collection the client's menu $\mathcal K_i$. The client finds these sets by dynamic programming over the first selected index and the count (Appendix~\ref{app:dp}). The server needs just three quantities per entry to choose an allocation, namely the count, utility, and latency.
 
-For fixed earliest index $e$ and count $c$, the memory and modeled latency in Eqs.~\eqref{eq:mem} and~\eqref{eq:time} are determined. Suppress the client index. Let $Q_e(t)$ maximize utility for exactly $t$ projections from suffix $e,\ldots,L$. Set $Q_e(0)=0$ and impossible states to $-\infty$. Skipping or taking $e$ gives
-\begin{align*}
-Q_e(t)&=\max\{Q_{e+1}(t),v_e+Q_{e+1}(t-1)\},\\
-\Phi_e(c)&=v_e+Q_{e+1}(c-1).
-\end{align*}
-The first recurrence allows skipping $e$, while the second requires selecting it. This distinction lets the client check feasibility without enumerating subsets. For example, if a set starting at $e$ exceeds memory, all sets of that size starting earlier also exceed memory because all activation costs are nonnegative. For each count we maximize $\Phi_e(c)$ over feasible first indices. The resulting menu is a collection of feasible choices a client can submit, one per feasible count plus the empty set. Replacing another set of the same count cannot reduce utility or change cost or modeled latency. For maximum count $u$, filling the recurrence takes $O(Lu)$ operations. The server only needs each entry's slot count, utility and modeled latency to make its choice. The client can retain the corresponding projection indices until an entry is selected.
+\subsection{Server Coordination}\label{sec:coord}
+A client can benefit from an additional projection while delaying every other participant. In a synchronous round, slot use adds across clients and the round ends when the slowest participant finishes. The server weighs the benefit of the extra projection against this increase in waiting time and the value of assigning the slot elsewhere.
 
-\subsection{Server coordination}
-A round has two different costs. The slot budget adds the assignments across clients, while the duration is determined by the last client to finish. Moving a slot away from that client can shorten the round, even if the total slot count stays fixed.
-
-To set $C^k$, we divide the remaining budget by the remaining rounds, clip to 10--100\% of round capacity, round down and cap at the remaining budget. In round $k$ the server chooses one entry $S_i$ from each client's menu, including the option of inactivity. Let $\tau$ denote the modeled latency of the round and $\lambda>0$ the penalty per unit of latency. Under slot budget $C^k$ the server solves
+Let $C^k$ be the budget for round $k$, derived from the remaining slots and rounds. For a latency penalty $\lambda>0$ the server selects
 \begin{equation}
 \begin{aligned}
-\max_{S_i\in\mathcal F_i,\tau}\quad &\sum_i V_i(S_i)-\lambda\tau\\
+\max_{S_i\in\mathcal K_i,\tau}\quad &\sum_i V_i(S_i)-\lambda\tau\\
 \text{s.t.}\quad &\sum_i |S_i|\le C^k,\quad 0\le\tau\le D,\\
 &T_i(S_i)\le\tau\quad\forall i .
-\end{aligned}
+\end{aligned}\label{eq:server}
 \end{equation}
-Why might the server pass over the assignment with higher utility? Consider two available slots and a deadline of four seconds. Client A can use one slot for utility 3 in two seconds or both for utility 6 in four seconds. Client B can use one slot for utility 2.95 in one second. With $\lambda=0.05$, giving both slots to A yields $6-0.05\times4=5.80$. Splitting them yields $5.95-0.05\times2=5.85$. Saving two seconds offsets the 0.05 loss in utility.
+A client participates exactly when its selected entry is nonempty. For a fixed time limit, one feasible entry per client must fit within a common budget. This is a multiple-choice knapsack problem. Comparing the solutions at the candidate completion times gives an optimum of Eq.~\eqref{eq:server}. Appendix~\ref{app:dp} gives the algorithm and proof.
 
-Fix a modeled latency threshold $d$ and discard menu entries that exceed it. The remaining menu $K_i(d)$ includes the empty set. Choosing one entry per client under the common budget gives a multiple-choice knapsack problem. Let $H_i(w)$ be the largest total configuration utility for the first $i$ clients at cost at most $w$. Starting at $H_0(w)=0$, use
-\[
-H_i(w)=\max_{\substack{S\in K_i(d)\\ |S|\le w}}
-\{H_{i-1}(w-|S|)+V_i(S)\}.
-\]
-Every feasible assignment ends with some choice $S$ for client $i$, leaving at most $w-|S|$ slots for the first $i-1$ clients. Conversely, combining any such prefix with $S$ is feasible. Thus the recurrence covers all assignments and induction gives the optimum at that threshold. For $\lambda>0$, a nonempty optimum attains the modeled latency of a selected entry. It suffices to enumerate zero and all feasible entry latencies, maximize $H_N(C^k)-\lambda d$ over these thresholds and backtrack the winning assignment. With $J$ thresholds and at most $P$ entries per menu, the server recurrence takes $O(JNC^kP)$ operations. Exactness assumes additive utility, count-based latency and complete enumeration. Appendix~\ref{app:dp} discusses the zero threshold in the implementation.
+\subsection{Training and Aggregation}\label{sec:agg}
+Each participant attaches only the assigned adapters for local training and also trains the shared task modules. Scoring and global evaluation use the full set of adapters. The short comparison in Section~\ref{sec:placement} keeps all adapters in the forward pass to give each policy the same starting predictions. Different choices give each projection its own set of contributors. If a client that skipped a projection were counted as returning a zero update, it would dilute the changes made by those that trained it.
 
-\subsection{Training and aggregation}
-Clients attach only assigned adapters for federated training. Profiling and global evaluation use the full adapter. In contrast, Section~\ref{sec:placement} freezes the unselected adapters to hold the starting point and forward model fixed. Let $\mathcal U_j$ contain the clients returning an update for projection $j$, and let $X_{ij}^{k+1}$ denote the factor returned by client $i$. For $X\in\{A,B\}$ and nonempty $\mathcal U_j$,
+Let $\mathcal U_j$ be the set of clients returning an update to projection $j$ and $n_j=|\mathcal U_j|$. For $n_j>0$, the server averages the returned factors $X_{ij}^{k+1}$ separately for $X\in\{A,B\}$,
 \begin{equation}
-X_j^{k+1}=|\mathcal U_j|^{-1}\sum_{i\in\mathcal U_j}X_{ij}^{k+1}.
+X_j^{k+1}=\frac{1}{n_j}\sum_{i\in\mathcal U_j}X_{ij}^{k+1}.
+\label{eq:agg}
 \end{equation}
-Suppose one client updates query and value in a block and another updates only value. The server averages the two returned value adapters factor by factor. The query adapter comes from the first client alone. If no client updates the key adapter, the server carries its previous value forward.
+If one client updates Q and V and another updates only V, both contribute to V and only the first contributes to Q. With no contributor, K retains its previous factors. If the first client changes its Q factor by $\delta$, this rule passes the full change to the server. Averaging the change over both clients would halve it. This rule averages factors separately, which generally differs from averaging their products. The same contributor rule applies to shared task modules. Algorithm~\ref{alg:round} summarizes a round.
 
-Shared task keys are averaged over contributors. Averaging the two factors separately differs from averaging their products. Appendix~\ref{sec:fm-convergence} relates this selective update to coverage and bias. Algorithm~\ref{alg:round} summarizes one round.
-For projection $j$, let $n_j>0$ of the $N$ clients contribute and let $\zeta_j^2$ denote the mean squared deviation of client gradients from their population mean. At a common model state, by Lemma~\ref{lem:fm-selection-bias}, the squared difference between the contributor mean gradient and the population mean is at most $(N/n_j-1)\zeta_j^2$. This bound vanishes when all clients contribute. A high total number of client visits alone does not tell us how many clients contributed to a particular projection.
 \begin{algorithm}[t]
 \caption{One round of FedMATRIX-LoRA}\label{alg:round}
 \small
-\textbf{Input:} Global state $\theta^k$, remaining budget and rounds, deadline $D$, latency penalty $\lambda$.\par
+\textbf{Input} Shared model $\theta^k$, remaining slots and rounds, device limits, deadline $D$, penalty $\lambda$.\par
 \begin{tabular}{@{}r@{\enspace}l@{}}
-\multicolumn{2}{@{}l}{\textit{Client scoring and feasible sets}} \\
-1 & \textbf{for} each candidate client $i$ \textbf{do} \\
-2 & \quad Refresh missing or due scores by Eq.~(2). \\
-3 & \quad Report $\max_j s_{ij}$ to the server. \\
-4 & \textbf{end for} \\
-5 & Broadcast the global scale $G$ to clients. \\
-6 & Clients build feasible menus with $Q,\Phi$. \\
-\midrule
-\multicolumn{2}{@{}l}{\textit{Server allocation}} \\
-7 & Set the round budget $C^k$ (Section~4.3). \\
-8 & \textbf{for} each distinct menu latency and zero \textbf{do} \\
-9 & \quad At threshold $d$, form $K_i(d)$ for all $i$. \\
-10 & \quad Compute $H_N(C^k)$ and store backpointers. \\
-11 & \quad Record $H_N(C^k)-\lambda d$ for this threshold. \\
-12 & \textbf{end for} \\
-13 & Backtrack at the highest-scoring threshold. \\
-\midrule
-\multicolumn{2}{@{}l}{\textit{Local training and aggregation}} \\
-14 & Send each active client its selected entry. \\
-15 & Train assigned adapters and shared modules. \\
-16 & Average each returned factor by Eq.~(9) and \\
-   & shared modules over their contributors. \\
-17 & \textbf{return} $\theta^{k+1}$, retaining untouched factors. \\
+1 & \textbf{for each} candidate client $i$ \textbf{do}\\
+2 & \quad Refresh scores if due or missing, Eq.~\eqref{eq:score}.\\
+3 & \quad Report $\max_j s_{ij}$ to the server.\\
+4 & \textbf{end for}\\
+5 & Broadcast the common scale $G$.\\
+6 & Clients build menus $\mathcal K_i$ and report entries.\\
+7 & Set the round budget $C^k$.\\
+8 & Select one entry per client by Eq.~\eqref{eq:server}.\\
+9 & \textbf{for each} client with $S_i\ne\emptyset$ \textbf{do}\\
+10 & \quad Train assigned adapters and task modules.\\
+11 & \quad Return the updated factors and modules.\\
+12 & \textbf{end for}\\
+13 & Average over contributors by Eq.~\eqref{eq:agg}.\\
+14 & \textbf{return} $\theta^{k+1}$ with untouched factors retained.\\
 \end{tabular}
 \end{algorithm}
 
-\begin{table*}[t]\centering\small
-\begin{tabular}{llllrr}
-\toprule
-Task & Backbone & Split & Rounds & Cap & Evaluation size \\
-\midrule
-MNLI & DeBERTa-v3-large & IID & 50 & 9500 & 500 \\
-QQP & DeBERTa-v3-large & IID / D1 & 50 & 9500 & 500 \\
-QNLI & RoBERTa-base & IID / D1 & 80 & 4800 / 7200 & 500 \\
-SST-2 & RoBERTa-base & IID / D1 & 80 & 7200 & 500 \\
-SAMSum & OPT-1.3B & IID / M / S & 40 & 10000 & $\le 8$ batches \\
-QNLI controls & RoBERTa-base & D1 & 80 & 4800 & 500 \\
-\bottomrule\end{tabular}
-\caption{Training and evaluation with ten clients. QNLI uses different caps for IID and D1. The last row describes the separate 80-round QNLI controls. Evaluation sizes refer to the validation subsets.}
-\label{setup}\end{table*}
+\subsection{Theoretical Analysis}\label{sec:analysis}
+Suppose two clients can each train one adapter. If both update Q, the server has two contributors to Q and none to V. If one updates Q and the other V, the round reaches both projections with just one contributor each. This illustrates two distinct questions. How much of the global gradient lies in the selected parameters? How well do the contributors to each projection represent all clients?
+
+For a common model $\theta$, write $g_{ij}=\nabla_jF_i(\theta)$ for the gradient of the factors at projection $j$ and $g_j=N^{-1}\sum_i g_{ij}$. Let $\zeta_j^2=N^{-1}\sum_i\|g_{ij}-g_j\|^2$ measure variation across clients.
+
+\begin{lemma}[Selection bias]\label{lem:bias}
+For any contributor set of size $n_j>0$,
+\begin{equation}
+\left\|\frac1{n_j}\sum_{i\in\mathcal U_j}g_{ij}-g_j\right\|^2
+\le \left(\frac N{n_j}-1\right)\zeta_j^2 .
+\label{eq:bias}
+\end{equation}
+\end{lemma}
+The bound applies even when the choice depends on client data. It vanishes if all clients contribute or if they agree on the gradient for this projection. For fixed $\zeta_j$, the bound shrinks as more clients train this projection. Total participation can increase even if $n_j$ stays fixed.
+
+Summing workloads across clients or counting contributors across projections gives the same slot total, $\sum_i |S_i|=\sum_j n_j$. With a fixed number of slots, adding a new projection to the union of updates must take at least one contribution away from another projection. The effect on Eq.~\eqref{eq:bias} depends on client disagreement at that location.
+
+For round $k$, let $P^k$ retain the parameter blocks updated by at least one client, including shared modules. Define the omitted gradient energy $\Omega_k=\|(I-P^k)\nabla F(\theta^k)\|^2$ and set
+\[
+\Psi_k=\sum_{j:n_j^k>0}\left(\frac{N}{n_j^k}-1\right)\zeta_{j,k}^2
+\]
+over selected LoRA projections. The first quantity measures missed directions. The second bounds the squared discrepancy due to contributor selection at a common model.
+
+\paragraph{Effect on optimization.}
+For a $\beta$-smooth objective bounded below by $F_{\inf}$, let $D_0=F(\theta^0)-F_{\inf}$. Write $\overline Z=K^{-1}\sum_{k=0}^{K-1}\mathbb E Z_k$. Theorem~\ref{thm:stationary} in Appendix~\ref{app:bound} gives, for update scale $0<\gamma\le1/\beta$,
+\begin{equation}
+\begin{aligned}
+\frac1K\sum_{k=0}^{K-1}\mathbb E\|\nabla F(\theta^k)\|^2
+&\le \frac{2D_0}{\gamma K}+\overline\Omega\\
+&\quad+2\overline\Psi+2\overline R+\beta\gamma\overline\nu .
+\end{aligned}\label{eq:mainbound}
+\end{equation}
+The left side measures how close training comes, on average, to a stationary point of the full objective. On the right, $R_k$ accounts for the remaining squared discrepancy between the mean update and the contributor gradients, including local optimization effects. The last term captures the conditional variance $\nu_k$ of the update direction. The bound separates the effect of missing high-gradient projections from the effect of relying on few contributors with different data. Spreading updates over more projections can reduce the former while increasing the latter. This trade-off motivates tracking both placement and participation in our experiments. The server makes its decisions using local scores and costs, without access to the global gradient.
+
 \section{Experiments}
-\subsection{Protocol}
-We examine four tasks from the General Language Understanding Evaluation (GLUE) benchmark \citep{wang2019glue}. Multi-Genre Natural Language Inference (MNLI) tests inference across genres \citep{williams2018mnli}. QNLI tests whether a sentence contains the answer to a question from the Stanford Question Answering Dataset \citep{rajpurkar2016squad}. Quora Question Pairs (QQP) tests paraphrase detection \citep{quora2017pairs}, and the binary Stanford Sentiment Treebank task (SST-2) tests sentiment classification \citep{socher2013sst}. SAMSum evaluates dialogue summarization \citep{gliwa2019samsum}. Table~\ref{setup} distinguishes the task comparison from the multi-round controls.
-
-We simulate ten clients. In the fixed-rank comparisons, one slot counts one client updating one rank-eight projection in one round. In the independent and identically distributed (IID) splits, clients draw examples from a common distribution. D1 denotes a Dirichlet partition with concentration 1.0. For SAMSum, M and S denote mild and severe skew in dialogue length. We report classification accuracy on subsets of 500 validation examples. For summarization we use ROUGE-L, a longest-common-subsequence measure \citep{lin2004rouge}, on at most eight validation batches.
-
-We compare six allocation policies with FedMATRIX-LoRA in each setting. Budgeted FedAvg-LoRA (Avg) uses a shared placement policy, whereas Uniform spaces the selected projections evenly. MS is an internal heuristic that gives priority to deeper groups of Transformer projections. LEGEND varies adapter capacity with depth \citep{liu2025legend}. The HETLoRA-style control (HET) assigns different ranks to clients, and the FAH-QLoRA-style control (FAH) combines rank allocation with modeled quantization \citep{cho2024hetlora,gao2025fah}. We show Fed-HeLLo only in Appendix~\ref{app:archive} because its historical proxy examples may overlap the validation subset.
-
+\subsection{Experimental Setup}
 \begin{table*}[t]\centering\small
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrrrr@{}}
 \toprule
@@ -230,200 +233,237 @@ SAMSum & IID & 23.67 & 24.37 & 24.47 & 24.47 & 28.59 & 27.60 & \textbf{33.39} & 
 SAMSum & M & 24.27 & 25.12 & 21.59 & 25.04 & \textbf{32.50} & 28.18 & 29.66 & $-2.84$ \\
 SAMSum & S & 25.63 & 25.35 & 27.35 & 24.11 & 28.55 & \textbf{31.75} & 30.95 & $-0.80$ \\
 \bottomrule\end{tabular*}
-\caption{Final validation scores for one run per method and setting. GLUE reports accuracy (\%) and SAMSum reports $100\times$ROUGE-L. Bold marks all row maxima. $\Delta$ is our score minus the strongest of the six baselines.}
+\caption{Final validation accuracy (\%) on GLUE and $100\times$ROUGE-L on SAMSum. Bold marks all row maxima. $\Delta$ is the difference between our score and the best of the six baselines in each setting.}
 \label{nlp}\end{table*}
-We use the last recorded validation score for each run. The task comparison uses seed 2024 where recorded. Methods within a setting can consume different amounts of the available budget. For each multi-round control, we pair the two policies by seed (2024--2026) and report means across the three seeds. The multi-round granularity and scheduling comparisons use separate runs, even when the task and budget coincide.
 
-\subsection{What quality is reached under a budget cap?}
-FedMATRIX-LoRA led in six of the seven GLUE settings with matched round counts and tied on IID SST-2 (Table~\ref{nlp}). The median gain over the strongest baseline was 1.8 percentage points. The largest gain, 6.2 points, came on IID QNLI, where both FedMATRIX-LoRA and the strongest baseline, HET, spent essentially the entire budget.
+We first evaluate the complete method under a budget cap. We then vary the unit of selection while keeping the allocation procedure fixed. Finally, we hold the unit fixed and vary how clients share the budget. The paired comparisons help explain how it uses a limited budget.
 
-The advantage did not extend uniformly to summarization. On SAMSum, FedMATRIX-LoRA led on IID data, while HET and FAH led under mild and severe length skew, respectively. These task comparisons evaluate complete systems. To understand what changes when we relax the grouping constraint itself, we next compare two variants of the same scheduler on QNLI.
+We use four language understanding tasks from the General Language Understanding Evaluation (GLUE) benchmark \citep{wang2019glue}. MNLI tests inference across genres \citep{williams2018mnli}, QNLI tests whether a sentence answers a question \citep{rajpurkar2016squad}, QQP tests paraphrase detection \citep{quora2017pairs}, and SST-2 tests sentiment classification \citep{socher2013sst}. We also evaluate dialogue summarization on SAMSum \citep{gliwa2019samsum}. We use DeBERTa-v3-large for MNLI and QQP, RoBERTa-base for QNLI and SST-2, and OPT-1.3B for SAMSum \citep{he2023debertav3,liu2019roberta,zhang2022opt}.
 
-\subsection{What changes when projections are untied?}
-On QNLI, Matrix and Layer use the same local scoring rule, rank, optimizer, resource limits and cumulative budget cap. Unlike the fixed-client comparison in Section~\ref{sec:placement}, each policy can reselect clients in every round (Table~\ref{tab:qnli-placement}). Matrix chooses individual projections. Layer restricts the same allocation procedure to whole Q/K/V groups.
+We simulate ten clients and use rank eight in the fixed-rank comparisons. In the independent and identically distributed (IID) setting, clients sample from a common distribution. D1 denotes a Dirichlet partition with concentration 1.0. For SAMSum, M and S denote mild and severe skew in dialogue length. We evaluate accuracy on 500 validation examples for classification and ROUGE-L \citep{lin2004rouge} on up to eight validation batches for summarization.
 
-\begin{table*}[t]\centering
-\begin{tabular}{llrrrrr}\toprule
-Seed & Policy & Slots & Client visits & Slots/visit & V share (\%) & Final accuracy (\%) \\
+We compare six alternatives. Budgeted FedAvg-LoRA (Avg) uses a shared placement. Uniform spaces projections evenly, and MS gives priority to groups in deeper blocks. LEGEND varies capacity with depth \citep{liu2025legend}. The HETLoRA-style baseline (HET) varies rank across clients \citep{cho2024hetlora}. The FAH-QLoRA-style baseline (FAH) combines rank allocation with modeled quantization \citep{gao2025fah}. We exclude Fed-HeLLo from direct comparisons because its proxy data may overlap the validation subset.
+
+Table~\ref{nlp} reports the last recorded validation score from one run per method and setting. A common budget cap permits different actual expenditures. The granularity and coordination studies use separate runs with three paired seeds each. Appendix~\ref{app:protocol} gives the budgets and training details.
+
+\subsection{Overall Performance}
+FedMATRIX-LoRA led in six of the seven GLUE settings and tied for first on IID SST-2. Its median gain over the strongest baseline was 1.8 percentage points. The largest gain was 6.2 points on IID QNLI, where both FedMATRIX-LoRA and HET used essentially the full budget. The gains were larger on the two inference tasks than on paraphrase and sentiment classification. Even within QNLI the strongest alternative changed with the partition. HET led the baselines under IID sampling, while a common placement (Avg) led on D1.
+
+Results on SAMSum depended more on the split. FedMATRIX-LoRA led on IID data, while HET and FAH led under mild and severe length skew, respectively. The classification results therefore give the clearest evidence for the full method. Appendix~\ref{app:results} shows how accuracy changed as each method used its budget and reports the paired runs underlying Tables~\ref{tab:granularity} and~\ref{sched}.
+
+These methods differ in several decisions, including how they assign rank and how they distribute work. To identify what the freedom to choose individual projections contributes, we return to QNLI and change only the grouping constraint in the allocation problem.
+
+\subsection{Effect of Matrix-Level Selection}
+In Section~\ref{sec:placement}, all policies updated the same number of projections on the same clients. In federated training, a change in the unit of selection can also change who participates. To examine both effects together, we compare Matrix and Layer on QNLI with the same local score, rank, optimizer, resource limits, and allocation procedure. Layer requires complete Q/K/V groups. Both policies can reselect clients in each round.
+
+\begin{table*}[t]
+\centering
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}\toprule
+Policy & Slots used & Slots/visit & Clients/round & V share (\%) & Accuracy (\%) \\
 \midrule
-\csname @@input\endcsname placementrows.tex
-\bottomrule\end{tabular}
-\caption{QNLI D1, 80 rounds, 4,800 cumulative slots, first 500 validation examples. A visit is a nonempty assignment to one client in one round; clients can recur. Means use three seeds, with sample standard deviations for accuracy.}
-\label{tab:qnli-placement}\end{table*}
+Layer  & 4,800 & 8.15 & 7.44 & 33.33 & $63.47\pm0.81$ \\
+Matrix & 4,799 & 6.64 & 9.04 & 95.83 & $\mathbf{76.07}\pm0.92$ \\
+\bottomrule\end{tabular*}
+\caption{Granularity on QNLI D1 under a cap of 4,800 slots. A visit is one client training in one round. V share is the fraction of slots spent on value projections. Entries are means over three seeds, with sample standard deviations for final validation accuracy.}
+\label{tab:granularity}
+\end{table*}
 
-Matrix improved mean final accuracy by 12.60 percentage points over Layer, with a positive gap in each of three paired runs. Both policies spent essentially the full budget. What changed was how they used it.
+Matrix improved mean final validation accuracy by 12.60 percentage points over Layer, with gains in all three paired runs (Table~\ref{tab:granularity}). Both policies spent essentially the full budget. Two changes in the allocation help interpret this difference.
 
-Under Layer, one in every three slots goes to a value projection. Matrix devoted 95.83\% of its slots to values. It also assigned fewer slots per client visit (6.64 versus 8.15), allowing an average of 9.04 clients to participate per round instead of 7.44. At a fixed total cost, relaxing the grouping constraint thus changed both the distribution of updates within the model and the frequency of client participation.
+Consider what happens when a client wants a value projection in a block it has yet to select. Layer must pay for both the query and the key in that block as well. As a result, Layer spent one slot on V for every three it used. Matrix spent 95.83\% of its slots on V, consistent with the strong value-only result in Section~\ref{sec:placement}. Matrix also assigned fewer projections per visit. This allowed an average of 9.04 clients to participate per round, up from 7.44 under Layer. The gain thus accompanies changes in both placement and participation.
 
-Could the simple V-only rule from Section~\ref{sec:placement} reproduce this allocation? Updating all twelve values on every visit would allow at most $4{,}800/12=400$ visits. Matrix averaged 723.33. Even a policy restricted to values would have to choose which blocks to update to support that many visits. Thus even a strong preference for values leaves a scheduling problem.
+Could the simple V-only policy from Figure~\ref{fig:place} support the same participation? Updating all twelve values on every visit would allow at most $4{,}800/12=400$ visits across 80 rounds, or five per round on average. Even a policy restricted to values would have to choose which blocks to update to reach the participation level of Matrix.
 
-\begin{table*}[t]\centering
-\begin{tabular}{llrrr}\toprule
-Task & Policy & Slots & Final (\%) & Modeled time (s) \\
+A visit counts once whether the client trains one projection or twelve. More visits per round let more clients influence that round's update. As Lemma~\ref{lem:bias} shows, the effect on any particular projection also depends on how many of these clients train it.
+
+How much does the particular scoring rule matter once individual selection is available? We examine this question separately on SST-2. Using scores from a shared training subset or removing the position multiplier lowered mean final accuracy by 0.13 and 0.20 percentage points, respectively (Table~\ref{tab:sstcheck}). Both variants retained independent selection. These small differences provide limited evidence for a particular scoring rule on this task. Appendix~\ref{vision} examines how the scores rank candidate sets.
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{@{}llrrr@{}}\toprule
+Task & Policy & Slots & Acc. (\%) & Time (s)\\
 \midrule
-QNLI & Joint & 4799 & 76.87 & 1199 \\
- & Random & 4799 & 76.13 & 3246 \\
-SST-2 & Joint & 7200 & 90.47 & 1381 \\
- & Random & 7200 & 90.40 & 3659 \\
-QQP & Joint & 9500 & 79.13 & 1517 \\
- & Random & 9389 & 77.87 & 3854 \\
+QNLI & Joint & 4,799 & 76.87 & 1,199\\
+& Random & 4,799 & 76.13 & 3,246\\
+SST-2 & Joint & 7,200 & 90.47 & 1,381\\
+& Random & 7,200 & 90.40 & 3,659\\
+QQP & Joint & 9,500 & 79.13 & 1,517\\
+& Random & 9,389 & 77.87 & 3,854\\
 \bottomrule\end{tabular}
-\caption{Scheduling on D1. Three-seed means of cumulative slots, final validation accuracy and modeled synchronization time, not measured end-to-end time.}
-\label{sched}\end{table*}
-\paragraph{How much does scoring matter?} On SST-2, replacing local scores with scores from a shared training subset lowered mean final accuracy by 0.13 points. Removing position calibration lowered it by 0.20 points (Table~\ref{tab:sstcheck}). These variants still choose individual projections and coordinate their allocation across clients. Their similar scores suggest that the precise ranking rule mattered little in this setting.
+\caption{Coordination on D1. Mean cumulative slots, final validation accuracy, and cumulative modeled synchronization time over three seeds.}
+\label{sched}
+\end{table}
 
-\subsection{What does coordination save?}
-A policy that admits more clients also risks waiting longer for the last one to finish. A client might be able to train six projections within the deadline but only three in the time that the other clients need. Can the server use this flexibility to shorten the round while keeping the amount of training comparable?
+\subsection{Resource Efficiency}
+Allowing more clients to participate can lengthen a round if one of them takes much longer than the others. We compare joint allocation with a random feasible policy. Both select individual projections, so they have the same freedom to vary the workload assigned to each participant. The random policy visits clients in random order and samples feasible choices from their menus. Within each seed, the policies begin with identical menus and then follow their own training trajectories.
 
-To isolate coordination, we allow both policies to select individual projections and vary only how the server distributes slots. The random policy visits clients in random order and samples feasible choices from their menus. Within each seed, the policies start with identical menus and then follow their own training trajectories.
-
-Joint scheduling reduced modeled synchronization time by 60.6--63.1\% across three tasks (Table~\ref{sched}). On QNLI, both policies used 4,799 slots on average, yet the modeled duration fell from 3,246 to 1,199 seconds. The budget counts updates across all clients, while each round waits for its slowest participant. Assigning fewer updates to that client can shorten the round without reducing the total number of updates.
-
-The time reduction held in all nine task--seed pairs. Mean final accuracy improved by 0.07--1.27 points, with mixed results across seeds. The clearest benefit was shorter modeled rounds at similar cost.
+At similar cumulative slot use, joint allocation reduced modeled synchronization time by 60.6--63.1\% across the three tasks (Table~\ref{sched}). For example, on QNLI the two policies spent the same average number of slots. Moving work from the slowest client to clients that would otherwise finish early can shorten the round while preserving the total number of updates. Joint allocation took less modeled time in all nine paired runs. Differences in final accuracy varied across seeds. The clearest benefit of coordination was shorter modeled rounds for a comparable amount of training.
 
 \FloatBarrier
 \section{Conclusion}
-Choosing individual projections changes how far a limited adaptation budget can reach. With twelve slots, updating one value projection per block came close to independent selection on QNLI. When the budget was shared across clients, independent selection let the server update fewer projections per visit and involve more clients. Coordinating these choices also reduced modeled synchronization time. Who should train therefore depends on what each client can update. An open question is whether adapting only the number and location of value projections would retain the accuracy gains.
+FedMATRIX-LoRA lets clients adapt different projections within the same Transformer block. Local data guide the choice of updates, and the cost of those updates helps determine which clients can participate. Our analysis distinguishes the gradient information a round covers from how well each projection's contributors represent the federation. The method performed well across language understanding tasks, with more mixed results on dialogue summarization. On QNLI, finer choices let more clients contribute under the same budget. Choosing where to adapt a model can therefore change whose data shape its next update.
 
 \section*{Limitations}
-The task comparison uses single runs and some seeds are unknown. The controls cover three seeds, fixed rank and a small set of tasks and backbones. The memory constraint covers training, not peak profiling memory. Matrix cost excludes profiling and shared heads; modeled time does not measure end-to-end execution. Raw examples remain local, but scores and updates can reveal information. We provide no formal privacy guarantee.
+We studied placement at a fixed rank on a limited set of models and tasks. The main comparison uses one run per setting and validation subsets. The paired controls leave open whether varying only the number and location of value projections would retain the gains from independent selection.
+
+Our time estimates use a synchronous model. End-to-end measurements would also need to account for scoring, its peak memory, and work on shared modules outside the slot budget. Clients keep examples locally, but scores and updates can reveal information. The method provides no formal privacy guarantee.
+
 \bibliography{fedmatrix_acl}
 \appendix
-\section{Selection and coordination}\label{app:dp}
-\paragraph{Same-batch improvement.} Suppose $f$ is $\beta$-smooth along both hypothetical steps, holding all other parameters fixed. Set $D(S)=f(\theta)-f(\theta+u_S)$ and $R(S)=\sum_{j\in S}w_j^2\|h_j\|^2$. Integrating the gradient along each segment gives
+\section{Selection and Coordination}\label{app:dp}
+\paragraph{From scores to a change in loss.}
+For the hypothetical step in Eq.~\eqref{eq:local}, set $D(S)=f(\theta)-f(\theta+u_S)$ and $Q(S)=\sum_{j\in S}w_j^2\|h_j\|^2$. If the gradient of $f$ is $\beta$-Lipschitz along the segment, integrating the gradient gives
 \[
-|D(S)-tU(S)|\le \tfrac{\beta t^2}{2}R(S).
+|D(S)-tU(S)|\le \tfrac12\beta t^2Q(S).
 \]
-Subtracting the grouped upper bound from the independent lower bound yields
+Let $\Delta U=U(S_m)-U(S_g)$. Applying the lower bound to $S_m$ and the upper bound to $S_g$ gives
 \begin{align*}
-D(S_m)-D(S_g)&\ge t[U(S_m)-U(S_g)]\\
-&-\tfrac{\beta t^2}2[R(S_m)+R(S_g)].
+D(S_m)-D(S_g)\ge{}&t\Delta U\\
+&-\tfrac12\beta t^2[Q(S_m)+Q(S_g)].
 \end{align*}
-For positive gap and denominator, improvement is strict if $0<t<2[U(S_m)-U(S_g)]/\{\beta[R(S_m)+R(S_g)]\}$. This uses unnormalized scores and does not compare multiple AdamW steps.
+For a positive gap and positive denominator, $0<t<2\Delta U/(\beta[Q(S_m)+Q(S_g)])$ suffices for strict improvement. This argument concerns one step on the scoring batch. Figure~\ref{fig:place} compares outcomes on held-out data after local training.
 
-The implementation enumerates only menu latencies; omitting the explicit zero threshold does not affect the paired QNLI choice when a nonempty assignment is feasible, since each slot contributes at least 1 in utility and at most 2.01875 seconds of latency, so $1-0.05\times2.01875>0$.
-\section{Convergence of Matrix-Wise Aggregation}
-\label{sec:fm-convergence}
-We analyze the effective update induced by the matrix-wise aggregation rule. For this analysis, $\theta$ includes the LoRA parameters and any jointly trained shared task modules. Let $P^k$ project onto the parameter blocks selected for update in round $k$, the union of participating clients' targets and jointly trained modules. For a common positive round scale $\gamma$, define the actual aggregated direction by $a_{\mathrm{eff}}^k=(\theta^k-\theta^{k+1})/\gamma$. Conditioning on the current model, profiling information, and selected configuration, denoted by $\mathcal H_k$, write
-\begin{align}
- b^k&=\mathbb E[a_{\mathrm{eff}}^k\mid\mathcal H_k]-P^k\nabla F(\theta^k),\\
- \xi^k&=a_{\mathrm{eff}}^k-\mathbb E[a_{\mathrm{eff}}^k\mid\mathcal H_k].
-\end{align}
-Thus $\mathbb E[\xi^k\mid\mathcal H_k]=0$, and the update is
-\begin{equation}
- \theta^{k+1}=\theta^k-\gamma\bigl(P^k\nabla F(\theta^k)+b^k+\xi^k\bigr).
-\end{equation}
-The bias $b^k$ accounts for selective aggregation and the difference between local optimizer updates and the selected global gradient. This representation does not replace the experimental AdamW optimizer with SGD.
+\paragraph{Client configurations.}
+Fix client $i$. For a set of size $c$ whose first index is $e$, both memory and time are determined by $(c,e)$ in Eqs.~\eqref{eq:mem} and~\eqref{eq:time}. Write $A_e(c)$ for the best utility from exactly $c$ indices in $\{e,\ldots,L\}$. Initialize $A_e(0)=0$ and give impossible states value $-\infty$. For $c>0$ define
+\begin{align*}
+\Phi_e(c)&=v_{ie}+A_{e+1}(c-1),\\
+A_e(c)&=\max\{A_{e+1}(c),\Phi_e(c)\}.
+\end{align*}
+The two cases omit or include $e$, so induction from $e=L$ down to 1 covers every subset. For each allowed count, maximize $\Phi_e(c)$ over feasible first indices and recover the corresponding set by backtracking. Precomputing suffix sums of activation costs gives constant-time feasibility checks. Building the table and recovering the menus takes $O(Lu_i)$ time. The replacement argument in Section~\ref{sec:menu} then applies to every client.
 
-\noindent\textbf{Assumptions.}
-Assume that $F$ is $\beta$-smooth on the relevant update segments and bounded below by $F_{\inf}$. Suppose the effective update errors satisfy
-\begin{equation}
- \mathbb E\|b^k\|^2\le B_{\mathrm{upd}}^2,\qquad
- \mathbb E\|\xi^k\|^2\le S_{\mathrm{upd}}^2.
-\end{equation}
-We additionally assume effective matrix coverage: for some $0<\alpha_{\mathrm{cov}}\le1$ and $\varepsilon_{\mathrm{cov},k}\ge0$,
-\begin{equation}
- \mathbb E\|P^k\nabla F(\theta^k)\|^2
- \ge\alpha_{\mathrm{cov}}\mathbb E\|\nabla F(\theta^k)\|^2
-       -\varepsilon_{\mathrm{cov},k}.
-\end{equation}
-This condition quantifies the global gradient energy captured by the selected blocks.
+\paragraph{Round budget.}
+We divide the remaining slots by the remaining rounds, clip to 10--100\% of round capacity, round down, and cap the result at the remaining slots.
 
-\begin{theorem}[Expected stationarity]
-\label{thm:fm-stationarity}
-Under the stated assumptions, for $0<\gamma\le1/\beta$ and $K$ rounds,
-\begin{align}
- &\frac1K\sum_{k=0}^{K-1}\mathbb E\|\nabla F(\theta^k)\|^2
- \nonumber\\
- &\le\frac{2D_0}{\alpha_{\mathrm{cov}}\gamma K}\\
- &+\frac{B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2
-              +\bar\varepsilon_{\mathrm{cov}}}{\alpha_{\mathrm{cov}}},\nonumber
-\end{align}
-where $D_0=F(\theta^0)-F_{\inf}$ for a fixed initialization and
-$\bar\varepsilon_{\mathrm{cov}}=K^{-1}\sum_k\varepsilon_{\mathrm{cov},k}$.
+\paragraph{Server allocation.}
+For a threshold $d\le D$ let $\mathcal K_i(d)$ contain entries of latency at most $d$, including inactivity. Let $H_i(w;d)$ be the largest total utility for clients $1,\ldots,i$ using at most $w$ slots. With $H_0(w;d)=0$, set
+\[
+H_i(w;d)=\max_{\substack{S\in\mathcal K_i(d)\\ |S|\le w}}
+\{H_{i-1}(w-|S|;d)+V_i(S)\}.
+\]
+Each assignment leaves $w-|S|$ slots available for its prefix. Conversely, any feasible prefix at this budget can be extended by $S$. Induction proves optimality for each threshold. Since $\lambda>0$, an optimal assignment sets $\tau$ to the largest selected latency or zero if all clients sit out. Maximizing $H_N(C^k;d)-\lambda d$ over zero and all distinct feasible positive latencies therefore solves Eq.~\eqref{eq:server}. With $J$ thresholds and at most $P$ entries per menu, the time complexity is $O(JN(C^k+1)P)$.
+
+In the paired QNLI runs, enumeration of positive latencies suffices whenever a nonempty assignment is feasible. Each slot contributes at least one unit of utility and $\lambda\max_i(p_i+2b_i/B_i)<1$, so every nonempty feasible assignment has positive objective. Inactivity has value zero.
+
+\section{Analysis of Selective Aggregation}\label{app:bound}
+We make explicit how the common-model gradient comparison in Lemma~\ref{lem:bias} enters a bound on the actual aggregated updates.
+
+\paragraph{Effective update.}
+Condition on the current model, available scores, and selected configurations, collectively $\mathcal H_k$. For a fixed scale $\gamma>0$ define
+\begin{align*}
+a^k&=(\theta^k-\theta^{k+1})/\gamma,\\
+\bar a^k&=\mathbb E[a^k\mid\mathcal H_k],\quad
+p^k=P^k\nabla F(\theta^k),\\
+b^k&=\bar a^k-p^k,\quad \xi^k=a^k-\bar a^k,\\
+\nu_k&=\mathbb E[\|\xi^k\|^2\mid\mathcal H_k].
+\end{align*}
+The scale describes the aggregate change over a round. Local optimization can take multiple steps. By Eq.~\eqref{eq:agg}, $a^k=P^k a^k$ because parameters without contributors keep their previous values.
+
+\paragraph{Separating selection from local training.}
+At each selected LoRA projection, set
+\[
+z_j^k=\frac{1}{n_j^k}\sum_{i\in\mathcal U_j^k}\nabla_j F_i(\theta^k)
+-\nabla_j F(\theta^k).
+\]
+Set $z_j^k=0$ on unselected projections and shared task parameters. Lemma~\ref{lem:bias} gives $\|z^k\|^2\le\Psi_k$. Write $r^k=b^k-z^k$ and $R_k=\|r^k\|^2$. This residual includes the effects of local steps, the optimizer, differences between the local forward model and the full model, and any bias on shared modules. Thus
+\begin{equation}
+\|b^k\|^2\le2\|z^k\|^2+2\|r^k\|^2
+\le2\Psi_k+2R_k.\label{eq:splitbias}
+\end{equation}
+
+\begin{theorem}[Average squared gradient]\label{thm:stationary}
+Suppose $F$ is bounded below by $F_{\inf}$ and has a $\beta$-Lipschitz gradient. Assume finite second moments for the updates and gradients, and take $0<\gamma\le1/\beta$. With the notation of Section~\ref{sec:analysis}, Eq.~\eqref{eq:mainbound} holds for any $K\ge1$.
 \end{theorem}
 
-The contribution of client selection can be made explicit. Let $n_j=|\mathcal U_j|>0$, $g_{i,j}=\nabla_jF_i(\theta)$, $g_j=N^{-1}\sum_i g_{i,j}$, and $\zeta_j^2=N^{-1}\sum_i\|g_{i,j}-g_j\|^2$.
-\begin{lemma}[Matrix-wise selection bias]
-\label{lem:fm-selection-bias}
-For any updating-client set $\mathcal U_j$,
-\begin{equation}
- \left\|\frac1{n_j}\sum_{i\in\mathcal U_j}g_{i,j}-g_j\right\|^2
- \le\left(\frac N{n_j}-1\right)\zeta_j^2.
-\end{equation}
-\end{lemma}
-The bound relates aggregation bias to participation and gradient heterogeneity at each target matrix. Proofs are provided in Appendix~\ref{app:fm-convergence}.
+\paragraph{A coverage condition.}
+If for some $\alpha\in(0,1]$ and $\epsilon_k\ge0$ the selected blocks satisfy
+\[
+\mathbb E\|p^k\|^2\ge\alpha\,\mathbb E\|\nabla F(\theta^k)\|^2-\epsilon_k,
+\]
+then the same argument gives
+\begin{align*}
+\frac{\alpha}{K}\sum_{k=0}^{K-1}\mathbb E\|\nabla F(\theta^k)\|^2
+&\le \frac{2D_0}{\gamma K}+\overline\epsilon\\
+&\quad+2\overline\Psi+2\overline R+\beta\gamma\overline\nu.
+\end{align*}
+The coverage condition is an additional assumption. The unconditional bound keeps the omitted gradient energy visible.
 
-\section{Proofs for Matrix-Wise Aggregation}
-\label{app:fm-convergence}
-\begin{proof}[Proof of Theorem~\ref{thm:fm-stationarity}]
-Condition on $\mathcal H_k$ and set $a=P^k\nabla F(\theta^k)$ and
-$\bar a=\mathbb E[a_{\mathrm{eff}}^k\mid\mathcal H_k]=a+b^k$.
-Because the update is supported on $P^k$, smoothness gives
-\begin{align}
- &\mathbb E[F(\theta^{k+1})\mid\mathcal H_k]
- \nonumber\\
- &\le F(\theta^k)-\gamma\langle a,\bar a\rangle\\
- &+\frac{\beta\gamma^2}{2}
- \left(\|\bar a\|^2+\mathbb E[\|\xi^k\|^2\mid\mathcal H_k]\right).\nonumber
-\end{align}
-Use $2\langle a,\bar a\rangle=\|a\|^2+\|\bar a\|^2-\|b^k\|^2$ and
-$\gamma\le1/\beta$ to discard the nonpositive term
-$-\gamma(1-\beta\gamma)\|\bar a\|^2/2$. Taking total expectations yields
-\begin{align}
- \mathbb E F(\theta^{k+1})\le{}&\mathbb E F(\theta^k)
- -\frac\gamma2\mathbb E\|P^k\nabla F(\theta^k)\|^2\\
- &+\frac\gamma2B_{\mathrm{upd}}^2
- +\frac{\beta\gamma^2}{2}S_{\mathrm{upd}}^2.\nonumber
-\end{align}
-Summing over $k$ telescopes the loss terms. The lower bound on $F$ gives
-\begin{equation}
- \frac1K\sum_k\mathbb E\|P^k\nabla F(\theta^k)\|^2
- \le\tfrac{2D_0}{\gamma K}+B_{\mathrm{upd}}^2+\beta\gamma S_{\mathrm{upd}}^2.
-\end{equation}
-Apply the coverage condition and divide by $\alpha_{\mathrm{cov}}$.
+\section{Proofs}\label{app:proofs}
+\begin{proof}[Proof of Lemma~\ref{lem:bias}]
+Let $d_i=g_{ij}-g_j$ and $w_i=\mathbf 1\{i\in\mathcal U_j\}/n_j$. Since $\sum_i d_i=0$, the gradient difference is $\sum_i(w_i-1/N)d_i$. Cauchy--Schwarz yields
+\begin{align*}
+&\left\|\sum_i(w_i-1/N)d_i\right\|^2\\
+&\quad\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
+&\quad=(1/n_j-1/N)N\zeta_j^2.
+\end{align*}
+This argument holds for any realized nonempty set of contributors.
 \end{proof}
 
-\begin{proof}[Proof of Lemma~\ref{lem:fm-selection-bias}]
-Let $d_i=g_{i,j}-g_j$ and $w_i=\mathbf1\{i\in\mathcal U_j\}/n_j$.
-Since $\sum_i d_i=0$, the selection bias equals $\sum_i(w_i-1/N)d_i$.
-Cauchy--Schwarz gives
-\begin{align}
- &\left\|\sum_i(w_i-1/N)d_i\right\|^2\nonumber\\
- &\le\sum_i(w_i-1/N)^2\sum_i\|d_i\|^2\\
- &=(1/n_j-1/N)N\zeta_j^2,
-\end{align}
-which is the claimed bound. For the full effective bias, define the remaining local-update discrepancy as $r=b-s$, with zero selection-bias blocks when no client updates a block. Then $\|b\|^2\le2\|s\|^2+2\|r\|^2$. The latter term includes local drift, optimizer effects, and any local-model mismatch; the selection lemma alone does not bound it.
+\begin{proof}[Proof of Theorem~\ref{thm:stationary}]
+Write $\mathbb E_k$ for conditional expectation given $\mathcal H_k$. Smoothness, support of $a^k$, and $\mathbb E_k\xi^k=0$ give
+\begin{align*}
+\mathbb E_k F(\theta^{k+1})
+&\le F(\theta^k)-\gamma\langle p^k,\bar a^k\rangle\\
+&\quad+\tfrac{\beta\gamma^2}{2}(\|\bar a^k\|^2+\nu_k).
+\end{align*}
+Substitute $2\langle p^k,\bar a^k\rangle=\|p^k\|^2+\|\bar a^k\|^2-\|b^k\|^2$. The coefficient of $\|\bar a^k\|^2$ becomes $-\gamma(1-\beta\gamma)/2\le0$. Dropping this term, taking expectations, and summing over rounds telescopes the loss differences. The lower bound on $F$ gives
+\begin{align*}
+\frac1K\sum_{k=0}^{K-1}\mathbb E\|p^k\|^2
+&\le\frac{2D_0}{\gamma K}+\beta\gamma\overline\nu\\
+&\quad+\frac1K\sum_{k=0}^{K-1}\mathbb E\|b^k\|^2 .
+\end{align*}
+Insert Eq.~\eqref{eq:splitbias}. Orthogonality gives $\|\nabla F(\theta^k)\|^2=\|p^k\|^2+\Omega_k$, proving Eq.~\eqref{eq:mainbound}. Alternatively, substituting the lower bound on $\mathbb E\|p^k\|^2$ gives the coverage result.
 \end{proof}
+\section{Experimental Details}\label{app:protocol}
+\begin{table*}[t]\centering\small
+\begin{tabular}{llllrr}
+\toprule
+Task & Backbone & Split & Rounds & Slot cap & Validation size \\
+\midrule
+MNLI & DeBERTa-v3-large & IID & 50 & 9,500 & 500 \\
+QQP & DeBERTa-v3-large & IID / D1 & 50 & 9,500 & 500 \\
+QNLI & RoBERTa-base & IID / D1 & 80 & 4,800 / 7,200 & 500 \\
+SST-2 & RoBERTa-base & IID / D1 & 80 & 7,200 & 500 \\
+SAMSum & OPT-1.3B & IID / M / S & 40 & 10,000 & $\le 8$ batches \\
+QNLI controls & RoBERTa-base & D1 & 80 & 4,800 & 500 \\
+\bottomrule\end{tabular}
+\caption{Language tasks with ten clients. The final row covers the multi-round granularity and coordination comparisons on QNLI. The controls for QQP and SST-2 use their respective D1 budgets.}
+\label{setup}\end{table*}
 
-\section{Protocols and endpoints}\label{app:protocol}
-We use RoBERTa-base \citep{liu2019roberta}, DeBERTa-v3-large \citep{he2023debertav3} and OPT-1.3B \citep{zhang2022opt} on A800 GPUs. Paired language controls use AdamW ($10^{-5}$), batches of 16, one epoch capped at 50 steps and $\lambda=0.05$. The exponent $\rho$ starts at 1, adds 1.5 for sentence pairs and adds 0, 1 or 2 for IID, moderate or severe skew. The simulator uses 40/25/15 GiB clients (6:3:1), 0.8--2 s per projection, 5--50 MB/s and a 200 s deadline.
+\paragraph{Training and evaluation.}
+Table~\ref{setup} lists the training budgets. Experiments used A800 GPUs. The main comparison uses seed 2024 where recorded. Seeds are unavailable for some QQP and IID SAMSum runs. On SAMSum we use greedy decoding with 256 prompt tokens and up to 64 new tokens, normalizing predictions and references before scoring. Shared modules such as task heads can receive updates outside the slot count. HET and FAH use simulated resource costs. Quantization costs in FAH do not establish low-bit execution. The Fed-HeLLo runs used the first 32 examples of the evaluation source for scoring, which motivates their exclusion from the comparisons.
 
-In the paired multi-round QNLI controls, round capacity is $10\times36$. Active clients train 1--36 projections, in multiples of three for Layer. Rank-eight memory coefficients in MiB are $M_i^0=540$, $q_i=576.5625$ and $a_{ij}=96$. The multi-round QNLI and scheduling controls reserve 256 training examples before partitioning. Within each seed Matrix and Layer share the split and evaluation loader and train the classifier. Mean peak accuracies are 76.87\% and 65.80\%, respectively.
+\paragraph{Scores and devices.}
+Clients refresh missing scores immediately and recompute scores on odd rounds. We use $\rho=1+1.5I_{\rm pair}+\eta$, where $I_{\rm pair}$ indicates a sentence pair and $\eta=0,1,2$ for IID, moderate, and severe skew. The simulator caches score vectors centrally. The device model gives six clients 40 GiB each, three clients 25 GiB each, and one client 15 GiB. Compute costs range from 0.8 to 2 seconds per projection and bandwidths from 5 to 50 MB/s. The deadline is 200 seconds.
 
-The SST-2 proxy uses reserved training data. Table~\ref{tab:sstcheck} uses verified calibration-off runs. The older HeLLo proxy used the first 32 examples of the evaluation source, so disjointness cannot be established. HET and FAH simulate resource costs without establishing low-bit execution. Some QQP and IID SAMSum seeds are unknown.
+\paragraph{Paired runs.}
+We use seeds 2024--2026, AdamW with learning rate $10^{-5}$, batch size 16, one local epoch capped at 50 steps, and $\lambda=0.05$ for the multi-round language controls. The QNLI granularity comparison and the coordination experiments reserve 256 training examples before partitioning. Within each QNLI pair, Matrix and Layer share the partition and evaluation loader and both train the classifier. The rank is eight. Each of ten clients can update up to 36 projections, with counts in multiples of three for Layer. In MiB the QNLI memory coefficients are $M_i^0=540$, $q_i=576.5625$, and $a_{ij}=96$.
 
-SAMSum uses greedy decoding (256 prompt tokens, up to 64 new tokens) and normalizes predictions and references before scoring. Embeddings and heads may be trained outside the slot budget. Per-run transmission sizes and weight tying are unknown. CIFAR-100 uses 180 rounds and caps of 7,200 for IID and D1 or 12,000 for D.1 ($\alpha=0.1$).
+\subsection{Local QNLI Comparison}\label{app:probe}
+The comparison in Figure~\ref{fig:place} uses a separate QNLI partition with Dirichlet concentration 1. Per seed we train all rank-eight Q/K/V adapters and the RoBERTa-base classifier for 100 steps on 1,600 reserved training examples. Five clients start from this common state. Each sets aside 10\% of its examples before scoring and training. All three choices fit on every client. Each policy trains twelve adapters and the classifier for 20 steps with matched batches and dropout seeds. Unselected adapters remain frozen in the forward pass.
+
+For each client we subtract the other policy's held-out loss reduction from that of Matrix. Averaging five clients within each seed, then reporting the mean and sample standard deviation over seeds, gives $(277.21\pm100.54)\times10^{-6}$ against Layer and $(7.86\pm8.37)\times10^{-6}$ against V-only. Matrix improved on V-only in 9 of 15 pairs.
+
+\subsection{Scoring Variants on SST-2}
+The shared-score variant uses a reserved training subset for scoring. The unweighted variant sets $\rho=0$, preserving the local gradient term. Table~\ref{tab:sstcheck} also includes the grouped policy. The differences between the scoring variants are small relative to variation across seeds.
 \begin{table}[!htbp]\centering\small
-\begin{tabular}{lcc}\toprule
-Policy & Final & Best \\
+\begin{tabular}{@{}lcc@{}}\toprule
+Policy & Final & Peak \\
 \midrule
 Full & $90.60\pm0.72$ & $90.87\pm0.50$\\
-Server-Proxy & $90.47\pm0.81$ & $90.80\pm0.87$\\
-No-Depth & $90.40\pm0.53$ & $90.67\pm0.64$\\
-Layer-Level & $90.07\pm1.33$ & $90.73\pm0.42$\\
+Shared scores & $90.47\pm0.81$ & $90.80\pm0.87$\\
+Unweighted & $90.40\pm0.53$ & $90.67\pm0.64$\\
+Layer & $90.07\pm1.33$ & $90.73\pm0.42$\\
 \bottomrule\end{tabular}
-\caption{SST-2 D1, cap 7,200, accuracy (\%), three-seed mean and sample SD. Full is the complete policy. Layer-Level is an archived control.}\label{tab:sstcheck}
+\caption{SST-2 D1 validation accuracy (\%) under a cap of 7,200 slots. Entries are three-seed means and sample standard deviations.}\label{tab:sstcheck}
 \end{table}
 
-\subsection{Short QNLI comparison}\label{app:probe}
-Per seed, 100 steps on 1,600 reserved training examples initialize all Q/K/V adapters and the classifier for clients 0--4. All 15 triples were feasible. For seeds 2024--2026 the five-client mean differences ($10^{-6}$) were 202.30, 391.47 and 237.85 against Layer ($277.21\pm100.54$, mean and sample SD) and 1.63, 17.37 and 4.56 against V-only ($7.86\pm8.37$).
+\section{Additional Evidence on CIFAR-100}\label{vision}
+\paragraph{Grouping.}
+We repeat the local comparison with ViT-base on CIFAR-100 \citep{krizhevsky2009cifar,dosovitskiy2021vit}. Each pair uses the same local scores and twelve rank-eight projections. Other adapters remain frozen in the forward pass. Across 90 combinations of client, seed, partition, and starting state, Matrix attained higher scores than Layer in all 90 pairs and a larger reduction in held-out loss after 20 steps in 82 pairs. All 18 seed-level averages were positive (Table~\ref{tab:visiongap}). Each selected set under Matrix had as many value projections as distinct blocks, averaging 10.02 blocks against four for Layer. Modeled memory was 0.71 GB higher on average at equal parameter count.
 
-\section{Local scores on CIFAR-100}\label{vision}
-On CIFAR-100 with ViT-base \citep{krizhevsky2009cifar,dosovitskiy2021vit}, each pair uses identical local scores and 12 rank-eight projections. Unselected adapters remain in the forward pass but are frozen. Across 90 client, seed, partition and checkpoint combinations, independent masks scored higher in 90 pairs and reduced held-out loss more in 82 after 20 steps. All 18 seed-level averages were positive. V count and block coverage coincided in every independent mask (mean 10.02 versus four for groups). Modeled memory was 0.71 GB higher on average despite equal parameter counts.\par
-\begin{table}[!tbp]\centering\small
+\begin{table}[!htbp]\centering\small
 \begin{tabular}{llc}\toprule
-Split & State & Local gain \\
+Split & State & Additional decrease \\
 \midrule
 IID & Initial & $+0.00219\pm0.00140$ \\
 IID & Warm-up & $+0.00669\pm0.00319$ \\
@@ -432,11 +472,15 @@ Dir. $1.0$ & Warm-up & $+0.01411\pm0.00179$ \\
 Dir. $0.1$ & Initial & $+0.13752\pm0.01708$ \\
 Dir. $0.1$ & Warm-up & $+0.03412\pm0.00757$ \\
 \bottomrule\end{tabular}
-\caption{Local Matrix minus Layer loss reduction. Average five clients per seed, then report mean and sample SD over three seeds.}
+\caption{Held-out loss reduction for Matrix minus Layer on CIFAR-100. We average five clients per seed and report the mean and sample standard deviation across three seeds.}\label{tab:visiongap}
 \end{table}
-\begin{table}[!tbp]\centering\small
-\begin{tabular}{lrrr}\toprule
-Pool & Raw & Calibrated & V count \\
+
+\paragraph{Ranking alternative sets.}
+For a given client and state, do sets with higher scores tend to reduce held-out loss more? We rank twelve configurations by the sum of their squared gradient norms (Raw), the sum of their scores in Eq.~\eqref{eq:score} (Weighted), or the number of value projections (V count). We compare each ranking with the ranking by measured loss reduction using Spearman correlation, assigning average ranks to ties. A correlation of one means identical rankings.
+
+\begin{table}[!htbp]\centering\small
+\begin{tabular}{@{}lrrr@{}}\toprule
+Pool & Raw & Weighted & V count \\
 \midrule
 D0.1 I & 0.8853 & 0.7716 & 0.9014 \\
 D0.1 W & 0.8009 & 0.8765 & 0.8181 \\
@@ -445,31 +489,53 @@ D1.0 W & 0.5562 & 0.6643 & 0.6022 \\
 IID I & 0.6876 & 0.7464 & 0.6915 \\
 IID W & 0.5949 & 0.6569 & 0.6161 \\
 \midrule
-All (1080) & .720 & .760 & .748 \\
+All (1,080) & .720 & .760 & .748 \\
 Random (842) & .509 & .589 & .554 \\
 \bottomrule\end{tabular}
-\caption{CIFAR-100/ViT configuration rankings: mean Spearman correlation with validation-loss reduction. I and W denote initialization and warm start.}
+\caption{Mean Spearman correlations on CIFAR-100. I and W denote initialization and a warm start. D gives the Dirichlet concentration. Counts refer to configurations.}\label{tab:spear}
 \end{table}
-For each client and state we rank 12 configurations with average ranks for ties, averaging correlations equally over clients, seeds and settings. The random subset contains 8--11 per unit. The full pool shares 90 masks and outcomes with the selection study. In 740 dependent random pairs with equal V counts and unequal gains, macro accuracy with half credit for ties was 55.3\% for raw gradients, 62.3\% after calibration and 67.3\% for greater mean block depth. These retrospective diagnostics do not isolate the effect of V count from coverage.
-\begin{table*}[!tp]
-\section{Full results and trajectories}\label{app:archive}
-\centering\small
-\begin{tabular}{llrrrrrrrr}\toprule
-Task & Split & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
-\midrule\csname @@input\endcsname final.tex \bottomrule\end{tabular}
-\caption{Archived final scores. FM denotes the archived method column. Accuracy in percent or ROUGE-L times 100. HeLLo is included for documentation only. MNLI D1: the full FM arm used 60 rounds and 9,500 slots; MS used 50 rounds and 7,194.}\end{table*}
+
+Table~\ref{tab:spear} gives equal weight to clients, seeds, and settings. The full pool reuses selections and outcomes from the 90 paired cases above. Restricting it to the 8--11 random configurations in each case lowers all three correlations. Among 740 dependent pairs of random configurations with the same V count and unequal gains, the raw and weighted scores picked the better configuration in 55.3\% and 62.3\% of comparisons under macro averaging, with half credit for ties. Greater mean block depth reached 67.3\%. Thus structural properties also predict gains in this diagnostic.
+\section{Language Task Comparisons}\label{app:results}
+Table~\ref{tab:paired} pairs policies within each seed. Releasing the grouping constraint improves final accuracy for all three QNLI pairs. Changing coordination gives smaller and less consistent differences in accuracy. Random allocation reached a higher mean peak accuracy on QNLI and SST-2. Joint allocation used less modeled synchronization time in every pair.
+
+Figures~\ref{fig:nli} and~\ref{fig:other} show the seven classification settings from Table~\ref{nlp}. The top row tracks accuracy against the cumulative budget consumed, and the bottom row uses modeled time. Each curve ends at its own expenditure. We omit MNLI D1 because the runs used different numbers of rounds.
+
 \begin{table*}[!tp]\centering\small
-\begin{tabular}{llrrrrrrrr}\toprule
-Task & Split & Avg & Uniform & MS & LEGEND & HET & FAH & HeLLo & FM \\
-\midrule\csname @@input\endcsname best.tex \bottomrule\end{tabular}
-\caption{Archived best scores. FM denotes the archived method column. Accuracy in percent or ROUGE-L times 100. HeLLo is included for documentation only. MNLI D1: the full FM arm used 60 rounds and 9,500 slots; MS used 50 rounds and 7,194.}\end{table*}
-\begin{table*}[!tp]\centering\small
-\begin{tabular}{llrrrrr}\toprule
-Task & Seed & Policy & Final & Best & Cost & Modeled s \\
-\midrule\csname @@input\endcsname seeds.tex \bottomrule\end{tabular}
-\caption{Scheduling controls. Full denotes joint optimization. Accuracy is in percent. Random scheduling reached a higher mean peak accuracy on QNLI and SST-2.}
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}llrrrrrr@{}}\toprule
+& & \multicolumn{3}{c}{Matrix} & \multicolumn{3}{c}{Layer}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+Task & Seed & Final (\%) & Slots & Visits & Final (\%) & Slots & Visits\\
+\midrule
+
+QNLI & 2024 & 76.60 & 4,799 & 732 & 62.60 & 4,800 & 514\\
+& 2025 & 75.00 & 4,799 & 692 & 64.20 & 4,800 & 636\\
+& 2026 & 76.60 & 4,799 & 746 & 63.60 & 4,800 & 635\\
+\midrule
+& & \multicolumn{3}{c}{Joint} & \multicolumn{3}{c}{Random}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+Task & Seed & Final (\%) & Slots & Time (s) & Final (\%) & Slots & Time (s)\\
+\midrule
+
+QNLI & 2024 & 77.00 & 4,799 & 1,498 & 76.00 & 4,799 & 3,112\\
+& 2025 & 76.20 & 4,799 & 1,235 & 75.00 & 4,799 & 3,504\\
+& 2026 & 77.40 & 4,799 & 863 & 77.40 & 4,799 & 3,121\\
+SST-2 & 2024 & 91.20 & 7,200 & 1,442 & 91.20 & 7,199 & 3,556\\
+& 2025 & 90.20 & 7,200 & 1,297 & 89.60 & 7,200 & 3,804\\
+& 2026 & 90.00 & 7,200 & 1,404 & 90.40 & 7,200 & 3,617\\
+QQP & 2024 & 76.60 & 9,500 & 1,383 & 73.00 & 9,390 & 3,974\\
+& 2025 & 82.00 & 9,500 & 1,544 & 82.40 & 9,374 & 3,787\\
+& 2026 & 78.80 & 9,500 & 1,625 & 78.20 & 9,403 & 3,801\\
+\bottomrule\end{tabular*}
+\caption{Paired D1 runs underlying Tables~\ref{tab:granularity} and~\ref{sched}. The first three pairs report client visits and the remaining pairs report cumulative modeled synchronization time, rounded to seconds. We compute means before rounding. Final denotes last recorded validation accuracy.}
+\label{tab:paired}
 \end{table*}
-\begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig4_vision_curves.pdf}\caption{CIFAR-100 archived accuracy versus cumulative cost (top) and modeled time (bottom).}\end{figure*}
-\begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig5_nli_curves.pdf}\caption{MNLI, QNLI archived accuracy versus cumulative cost (top) and modeled time (bottom).}\end{figure*}
-\begin{figure*}[!tp]\centering\includegraphics[width=\linewidth]{fig6_other_glue_curves.pdf}\caption{QQP, SST-2 archived accuracy versus cumulative cost (top) and modeled time (bottom).}\end{figure*}
+\begin{figure*}[!tp]\centering
+\includegraphics[width=\linewidth]{nli_matched.pdf}
+\caption{Validation accuracy on MNLI and QNLI against cumulative budget use (top) and modeled time (bottom).}
+\label{fig:nli}\end{figure*}
+\begin{figure*}[!tp]\centering
+\includegraphics[width=\linewidth]{qqp_sst_matched.pdf}
+\caption{Validation accuracy on QQP and SST-2 against cumulative budget use (top) and modeled time (bottom).}
+\label{fig:other}\end{figure*}
 \end{document}
