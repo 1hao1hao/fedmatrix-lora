@@ -1,0 +1,131 @@
+{
+  "args": {
+    "local_bs": 16,
+    "local_ep": 1,
+    "total_budget": 4800,
+    "max_rounds": 80,
+    "lr": 1e-05,
+    "optimizer": "adamw",
+    "memory_model": "position",
+    "gpu": 0,
+    "position_calibration_mode": "legacy",
+    "score_utility_mode": "raw",
+    "lambda_prime": 0.05
+  },
+  "groups": [
+    [
+      "qnli",
+      "dirichlet:1.0"
+    ],
+    [
+      "qnli",
+      "dirichlet:0.1"
+    ],
+    [
+      "sst2",
+      "dirichlet:1.0"
+    ]
+  ],
+  "order": [
+    6,
+    3,
+    9,
+    12
+  ],
+  "split": false,
+  "primary": [
+    0,
+    6
+  ],
+  "reference": [
+    0,
+    12
+  ],
+  "search_seeds": [
+    2024,
+    2025,
+    2026
+  ],
+  "confirm_seeds": [
+    2027,
+    2028,
+    2029
+  ],
+  "rank": 8,
+  "alpha": 16,
+  "dropout": 0.1,
+  "steps": 20,
+  "warmup": 100,
+  "resources": {
+    "association": [
+      "a_xmwang",
+      "gpua800",
+      "normal",
+      "",
+      "",
+      ""
+    ],
+    "qos": [
+      "normal",
+      "",
+      "",
+      "",
+      "cpu=6400,gres/gpu=16"
+    ],
+    "limit_hours": 999,
+    "cap": 3
+  },
+  "rules": "# FedMATRIX-LoRA｜Fig. 1 预实验批量执行指令\n\n请在已有的 `1hao1hao/fedmatrix-lora` 集群工作区直接执行本文件。完成脚本、测试、实际提交 Slurm 作业和自动汇总。一次启动，提交后不依赖当前终端或人工选择。不要只给我一份计划或让我自己执行命令。\n\n**本轮只做实验。** 不修改 Fig. 1、绘图脚本、图注、中英文正文、附录、Overleaf 或任何已有结果。不编译论文，不生成新图，不改主训练代码，不提交 Git 或推送。以本指令取代之前所有要求重画 Fig. 1 或修改 Introduction 的指令。保留工作区原有改动。\n\n## 1. 固定问题和实验表\n\n以同一客户端、同一起点、同一训练序列和相同可训练参数量，检验独立选矩阵能否比按层绑定 Q/K/V 降低更多本地留出损失。再检验把候选限制为 V 后，差距还有多大。只做短程本地预实验，不启动联邦轮次或论文中的服务器调度算法。\n\n| 组号 | 数据集参数 | 分布参数 | 每个客户端的适配器数 K |\n|---|---|---|---|\n| 0 | `qnli` | `dirichlet:1.0` | 3、6、9、12 |\n| 1 | `qnli` | `dirichlet:0.1` | 3、6、9、12 |\n| 2 | `sst2` | `dirichlet:1.0` | 3、6、9、12 |\n\n- 每格种子固定为 2024、2025、2026。每个种子从原来 10 个客户端中取 5 个，严格按第 3 节执行。每人跑 Matrix、Layer、V-only 三种策略。禁止添加其他数据集、分布、方法、训练步数或学习率。\n- 共 12 格，其中 11 格新增，QNLI D1 K=12 在新目录复跑一次作历史核对。计划 36 个配置与种子组合、180 组三策略配对、540 条策略记录。原始 45 条仅作核对，不算新样本。\n- 预先指定 **QNLI D1 K=6** 为主观察点，K=12 为原图参照。原因是多轮实验中 Matrix 平均每次客户端参与使用约 6.64 个适配器。完整展示预算变化，另按第 5 节自动选出至多一格，用 3 个新种子复核。不得从每个方法或子图分别挑最有利的设置。\n\n## 2. 开工位置与代码依据\n\n在仓库根目录运行。只新建 `scripts/acl_placement_sweep/` 下的 `run.py`、`collect.py`、`worker.slurm`、`submit.sh`、`test_contract.py`，以及本地结果根目录 `results/acl_placement_sweep_v1/`（下称 R）。若已存在同一批任务，读取记录断点续跑，不清空目录。不要覆盖不属于本任务的文件。\n\n先逐个读以下文件，复用真实实现，禁止凭名称重写实验逻辑。\n\n- `scripts/acl_qnli_probe.py` 和 `scripts/acl_qnli_probe.slurm` 为训练协议与集群环境基准。前者顶层会直接训练并写原论文目录，**只读源码，不 import、不执行原入口**。在新入口中复现其流程，显式把仓库根目录和 `scripts/` 加入模块搜索路径。\n- 从 `scripts/run_matrix_granularity_p2.py` 复用 `candidate_groups`、`best_matrix`、`best_layer`、`feasible`。从 `scripts/run_sst2_scoring_ablation_20261025.py` 和 `models/lora_utils.py` 复用原入口导入的函数。新 CLI 参数先独立解析，调用项目 `args_parser()` 时临时将 `sys.argv` 设为仅脚本名，随后恢复。\n- 只读旧台账 `paper_assets/04_manuscript/acl2027/author/probe_ledger.csv`，把其中 `V` 映射为 `V-only`。检查本地 `models_zoo/roberta-base`、`data_local/qnli`、`data_local/sst2` 或项目已有离线缓存。缺一项时先排查现有路径和环境，仍缺则保留缺失状态并继续能跑的组，不替换数据或模型。\n- 首次提交前把配置、筛选与排序规则、种子、任务索引、Git HEAD、相关脚本校验值、环境版本和提交前工作区状态写入 R。冻结此次协议，避免排队中脚本变动导致混跑。D1 指 `dirichlet:1.0`，D0.1 指 `dirichlet:0.1`。原始数据和样本文本不复制进结果目录。\n\n## 3. 原实验协议及必要改动\n\n### 3.1 同一组、同一种子只准备一次\n\n1. 除数据集、分布和种子外，保持原入口参数。RoBERTa-base，12 个块共 36 个 Q/K/V 候选，rank 8，LoRA alpha 16、dropout 0.1，batch 16，AdamW，学习率 `1e-5`。保留 `local_ep=1, total_budget=4800, max_rounds=80, memory_model='position', gpu=0, position_calibration_mode='legacy', score_utility_mode='raw', lambda_prime=0.05`。K 单独传给选择函数，不能写入全局预算。保持 `num_clients=10, fixed_t_max=200` 和原有内存限制。\n2. 严格沿用原入口的随机数与建模顺序。从 `seed_all(seed)` 开始，加载模型、候选、数据。用 `order=np.random.default_rng(seed+1025).permutation(len(train))`。前 1600 条只作共同预热，余下用 `train.select(order[1600:])` 建立原 FedEnv 并调用 `_setup_server()`。保留原环境参数 `Random_FIM`，实际 Matrix 由评分选取，禁止随机抽矩阵。\n3. 像原脚本一样挂载全部 36 个适配器，只开放 LoRA 和原分类头，按原顺序预热 100 步。保存共同起点的指纹。四个 K 和三种策略均从该起点深拷贝，绝不沿用其他策略或预算训练后的权重、优化器或梯度。\n4. 在计算任何分数或结果前，按客户端原始 ID 从 0 至 9 顺序检查。令 `v=max(1,n//10)`。两组 D1 沿用原 ID 0–4，要求 `n-v>=16`。D0.1 可能出现极小客户端，固定按 ID 升序取前五个同时满足 `n-v>=16` 和 `v>=16` 的客户端。四个 K 共用同一组真实 ID，不可重新编号。记录全部 ID 的 n、v、入选与跳过原因。若不足五人则保留可跑者并标记不完整，禁止重抽分区、改种子或按评分及结果换人。D1 如有留出数小于 16 的客户端要标记，但不替换。\n5. 对真实 ID 为 i 的客户端，严格沿用 `ids=np.random.default_rng(seed*100+i).permutation(list(c.data_indices))`，不要重新排序。先把 `c.data_indices` 改为 `ids[v:].tolist()`，再调用 `c.update_scores(model.state_dict(), scoring_method='fim')`。留出索引为 `order[1600:][ids[:v]]`，训练索引为 `order[1600:][np.resize(ids[v:],320)]`。只允许原协议在本地训练池内循环取样。确保留出集与评分、训练、预热均不相交。GLUE 官方验证和测试数据不用于筛选。\n6. 每人只评一次分，检查 36 个有限值及正最大值。沿用原归一化 `g=max(max(c.scores) for c in clients)` 和 `scores=1+9*np.asarray(c.scores)/g`。评分异常记录错误，不换人。保留仓库默认位置校准，记录实际指数。分布变化也会改变默认校准，汇总时不得把跨分布差异全部归因于数据异构。\n\n### 3.2 三种选择规则\n\n先生成并落盘全部 K 的掩码，再开始各策略训练。每次恰好选 K 个不同投影，索引沿用原候选顺序。\n\n| 策略 | 唯一允许的实现 |\n|---|---|\n| Matrix | `best_matrix(scores,c,K)`，在所有候选中按本地评分独立选择。 |\n| Layer | `best_layer(scores,c,groups,K)`，选择 K/3 个完整的 Q/K/V 三元组。不得解冻整块 Transformer。 |\n| V-only | 从 `candidate_metadata` 取全部 12 个 `module_type=='v'` 的索引。枚举其中大小为 K 的所有组合，逐个用同一 `feasible(mask,c)` 过滤，取评分和最大者，同分取索引元组字典序最小者。 |\n\nK=12 时 V-only 恰好选全体 V。K<12 时用与 Matrix 相同的本地评分挑选 K 个 V，记录 `v_rule=scored_subset`，不得仍选 12 个、随机选或固定选最后 K 层。每个掩码重新核验可行性、实际 Q/K/V 数、覆盖块数、显存和时延。不可行就记 `infeasible`，不得放松约束或减少 K。\n\n### 3.3 训练和指标\n\n- 使用原脚本的 `batch/fit/loss` 逻辑。未选 LoRA 冻结并保留在前向中，分类头按原入口共同训练。每种策略恰好有 `2*K` 个可训练 LoRA 张量，核对三者总可训练参数量相等。每次重新 `seed_all(seed*100+i)` 后新建优化器，同一 320 个样本顺序训练 20 步。关闭任何新增的早停、调参、混合精度和最优步选择。\n- 同一留出集在训练前后各用 `eval()`、无梯度、batch 32 按样本数加权计算交叉熵。`G=CE_before-CE_after`，越大越好。训练前损失应一致，绝对差超过 `1e-6` 则标错并检查。保存未舍入值，包含负值、零值和失败状态。\n- 记录 Matrix 与 V-only 掩码是否完全相同及重合数。仅同一配对中起点、样本、种子、训练参数与掩码完全相同，允许训练一次并在另一策略记录 `reused_from`。相同掩码记平局，不能丢弃或当作两个独立证据。\n\n## 4. 一次提交，集群自动接续\n\n实现并执行 `bash scripts/acl_placement_sweep/submit.sh`。所有路径从仓库根解析。使用下列固定流程，不能等一组跑完再问我是否提交下一组。\n\n1. 先完成 `bash -n`、Python 语法检查和不占 GPU 的小测试。检查 9 个任务与 36 个组合无漏项，K 取 3/6/9/12 时 Layer 为 1/2/3/4 组，V-only 在 12 时等于全部 V，在 6 时能拒绝不可行最高分组合。用模拟记录检查配对差方向、平局、缺行、候选锁定及重复启动。用旧台账独立验证均值和胜数，见第 6 节。测试数据只用临时目录，不能进入真实结果。不要在登录节点跑训练。\n2. 对照原 `acl_qnli_probe.slurm` 使用 `gpuA800`、`normal`、`a_xmwang`、单节点单任务单 GPU、8 CPU、96G、CUDA 11.8、`bjh_lora`、原离线缓存及线程设置。先核对当前可用账户、分区时限及并发限制。主任务每项申请 03:00:00，复核每项 01:00:00。若分区时限不足 3 小时但至少 1 小时，主任务按 01:00:00 使用下面的拆分模式。仅用已有授权的资源，不换账号抢队列。\n3. 创建 R 下的 `logs/` 后用 `sbatch --parsable` **立即提交整批主任务**。默认 `--array=0-8%3`，任务 j 对应 `group=j//3, seed=2024+j%3`，在该任务内按 K=6、3、9、12 顺序完成四格，共享预热、数据和评分。9 个 GPU 子任务覆盖 36 个组合。拆分模式为 `--array=0-35%3`，令 `j=task_id%9`，K 取 `[6,3,9,12][task_id//9]`，各任务独立复现相同起点、划分及评分并核对指纹。若集群允许并发低于 3，两个数组的并发上限均按规定下调。禁止为每条策略单独启动 GPU。\n4. 拿到主数组 ID 后，在**同一次提交脚本**中预提交 `--array=0-2%3 --dependency=afterany:<主数组ID>` 的复核数组。用 `--parsable` 返回值分号前的实际数字 ID，依赖整个主数组。复核任务进入训练前，先在共享文件锁内只读取主阶段的有效落盘结果并原子写一次 `selection.json`。三个任务只读同一锁定候选，依次对应种子 2027、2028、2029，均跑相同的一格、五个客户端、三种策略。没有合格候选则写明原因并退出，不耗费额外训练。只做这一轮复核，最多 45 条新策略记录。不尝试第二名。\n5. 每个任务在开始、每个 K 完成和退出时写状态，日志含数组 ID、任务 ID 和尝试次序。每个完整的客户端三策略配对独立原子落盘，按协议指纹和唯一键断点续跑。局部失败不能中止其余 K 或客户端。仅针对临时 I/O、进程异常等可恢复错误，在原作业剩余时间允许时新进程重试一次，只补缺失配对。显存不足、无可行解、数据不足或效果差均不得触发调参。节点故障按集群已有重排策略处理。失败项写入 `failed.csv`，退出时不得谎报成功。\n6. 每个任务退出时调用无 GPU 的 `python scripts/acl_placement_sweep/collect.py`，用共享锁与临时文件原子替换刷新进度和汇总。最后一个复核任务正常结束时自动产出完整汇总。普通汇总只读已锁定的候选，只有主数组结束后的复核入口能首次锁定。汇总器允许随时重复执行，不依赖登录会话，不在计算节点再嵌套提交。主阶段缺项必须显式报告，已完整的格子照常分析。候选锁定后禁止更改，任何后续补齐数据都另记，不对新候选反复复核。\n7. `submit.sh` 将任务映射、提交命令、实际 ID 及依赖写入 `jobs.json`。重新执行时先查记录以及 `squeue`、`sacct`，禁止重复提交已完成、正在运行或排队的任务。主数组已提交但复核提交失败，只补依赖数组。提交状态不明确时先查作业名和日志，不盲目重投。提交后实际核验两个数组、依赖和日志目录。有立即失败的任务先定位问题，不能留下整批同类错误。若没有 Slurm 环境，仍完成代码、测试、清单及一键命令，明确写“未提交”，不得模拟作业号或在本机替跑。\n\n## 5. 先锁定筛选规则，再读新增结果\n\n只在同一数据集、分布、K、种子和真实客户端 ID 下三策略齐全、可行、共同起点和样本指纹匹配且数值有限时做配对。训练效果差和损失上升都属于有效结果。每一格的表头都要写清数据集、分布、K、阶段和有效配对数。\n\n1. 对每个客户端计算 `D_L=G_Matrix-G_Layer`、`D_V=G_Matrix-G_V-only`。正数表示 Matrix 多降低了损失。每个种子内先对 5 个客户端等权平均，再对三个种子等权平均并报告种子均值的样本标准差。逐个对照列出 15 对的胜、平、负和三个种子各自的均值。用未舍入值计数，不把 15 对当成 15 个独立种子。\n2. 跨任务筛选用相对训练起点的额外降幅。每个种子分别算 `E_B=100*mean_i(D_B)/mean_i(CE_before_Matrix)`，B 为 L 或 V，分母须有限且为正。再对种子求均值。此数表示额外减少了多少百分比的初始损失，不是准确率提升。另保留原始损失差，不用接近零的单客户端损失下降量作分母。\n3. 每格必须有 3 个种子各 5 个有效配对才能参与排序。列出所有格子，另给两张排名。第一张按三个种子中最小的 `E_L` 降序排列。第二张按三个种子、两个对照共六个 `E_B` 中的最小值降序排列。分数相同时按对应指标的算术均值降序，再按组号升序和 K 顺序 6、3、9、12。结果缺失的格子只展示，不参加排名。\n4. 锁定一个复核对象。先取第二张榜上最低优势仍严格大于零且 Matrix 总平均 G 为正的首格。没有则取第一张榜按同一条件合格的首格，并标明只针对 Layer 复核。再没有就写 `no_candidate`。不能挑单个客户端、种子、训练步或子图的最佳值。不要仅凭排名宣布优势明显。\n5. 复核独立列报，不与前三个种子混合重新排名。满 15 个新配对、Matrix 平均 G 为正，且目标对照在三个新种子上的平均差分别都为正，记“方向复现”，否则记“方向未稳定复现”或“复核不完整”。无论哪一类，都展示两个对照的实际幅度和掩码重合情况。新种子检验随机性，同一数据集下不得称为独立外部验证。无显著性检验就不写“统计显著”。\n\n## 6. 自动验收与交付\n\n所有结果均在 R 内。原始记录区分 `search/` 和 `confirm/`。输出以下文件，禁止只留最好的结果。\n\n- `records.csv` 及对应 JSON。包含阶段、组、数据集、分布、K、种子、真实客户端 ID、策略、状态、作业 ID、起点与训练/留出索引指纹、训练样本数及唯一样本数、留出样本数、评分、候选名、掩码、Q/K/V 数、块数、参数量、可行性、内存、时延、before、after、gain 及复用来源。长数组放 JSON，CSV 引用路径即可。\n- `pairs.csv`、`by_seed.csv`、`all_12.csv`、`rank_layer.csv`、`rank_both.csv`、`selection.json`、`confirmation.csv`、`failed.csv`、`progress.json`。全表按组号和 K 升序排列，包括缺项。校验唯一键、跨 K 的起点和样本一致性、每格有效数、负值和平局。新旧种子绝不混算。\n- `legacy_check.csv`。旧台账按 Matrix、Layer、V-only 顺序的平均 G 约为 `0.0354915453 / 0.0352143372 / 0.0354836891`，Matrix 分别胜 `14/15`、`9/15`。先用旧数据验证汇总逻辑，再把新跑的 QNLI D1 K=12 逐键与旧值对比，列出匹配数、最大绝对差、胜负变化及可能的协议差异。若匹配数不足 45、有任一 gain 绝对差超过 `1e-6` 或胜负发生变化，标记待核查，不覆盖、混用或按旧数值修正新结果。\n- `fig1_ready.csv`。为每格、每阶段留好三类原始信息，分别是三种掩码布局、Matrix 相对 Layer 的逐客户端差值和种子均值、Matrix 相对 V-only 的同口径结果。同时保存各自绝对下降量和原始单位。以后可沿用 (a) 布局示意、(b) Matrix 与 Layer、(c) Matrix 与 V-only 的三子图思路。**本轮到 CSV 为止，禁止绘图或拟写新标题和正文。**\n- `summary_zh.md`。开头用不超过 6 句回答原图结果是否复现、K=6 对比 K=12 如何、哪组对 Layer 最稳定、哪组同时领先两种策略、复核能否重复、与 V-only 是否经常选到相同位置。随后给 12 格简表、复核表和缺失原因。标清哪些是探索筛选结果，若差距仍小或没有合格候选，直接说明。禁止丢弃不利结果或声称短程预实验已经证明多轮训练优势。\n\n**立即执行并回报。** 已提交就先简短回复实际数组 ID、子任务数、并发上限、当前状态、结果目录及可复制的查看和重新汇总命令。区分已提交、已排队、运行中和已完成，无须等我在线确认。若当天已跑完则再报告主观察点、锁定候选和复核结果。不要许诺 24 小时一定结束。最后核对工作区差异，确认未触碰论文和 Fig. 1。\n",
+  "hashes": {
+    "scripts/acl_placement_sweep/run.py": "6b0addb30d8af171e205e576a9eb967ce24072a43bcb1771799dd51f92f9227d",
+    "scripts/acl_placement_sweep/collect.py": "72fea72278655f01d328d8b2242165e9d0636217f05bce8db62a89f86256ed9c",
+    "scripts/acl_placement_sweep/submit.sh": "13491439ae3adf7a0d7e12f297ec2e530158c5b8985e58b62b1458eb6e017da3",
+    "scripts/acl_placement_sweep/worker.slurm": "320d4d94c9a4b0a2d0bdcb96b74c7bde3205b781746426aa72576be35b465a42",
+    "scripts/acl_placement_sweep/test_contract.py": "6eeac6d6fd5c84071b3145bc1cdaac201b0e11d3491574fdd10551d4bbe22afe",
+    "paper_assets/04_manuscript/acl2027/author/probe_ledger.csv": "1c17d892a44b4bbd7832e200ecab3d4236cb299553abc240166ad046f6c91fe1",
+    "paper_assets/04_manuscript/newfile_12_27/FedMATRIX_Fig1_Probe_Sweep.md": "1dafacf311d60e422e6325674c78eed856e213e7fca89ef1c70fd98b97fa29ec",
+    "FedEnv.py": "be658f14fe838df0139278178c403726f04a873286ad070c14e1de24a242b22a",
+    "main_drl.py": "13b45fb037a3672a2554d2e85912670148ff845f3bf97de4b56ec10f0aa6d5ec",
+    "scripts/acl_qnli_probe.py": "7d4c077f6eb8a90edec7d36e793e94cd95933aaf0c6ea36bef6efee76688559b",
+    "scripts/acl_qnli_probe.slurm": "0e0878ca903107fbd02e5cb0079af0f5a4fb6430eb580118417c5152cba712a6",
+    "scripts/run_matrix_granularity_p2.py": "6e03872a090ecb5bbd4260b0a4e3a54a7e17c1adaf3b2e28788df46af6e61b2e",
+    "scripts/run_matrix_score_validation_20261025.py": "8358df44412f5f46a0cbed85e0238880c467d4c6bb5b021d4f00290d6fc934ec",
+    "scripts/run_sst2_scoring_ablation_20261025.py": "7f8b0b0a9abfe92063df612a6937f92aff25cdf2c520154ee02917cc35515b2e",
+    "models/server.py": "552b72ce4451c78cc48367d0b1703a4a1e374625821265dafde78f109243e263",
+    "models/client.py": "6c8e2251d278251162fff831a1ab6223f9675bdd43d80f5ca140cd3f4ec55a0b",
+    "models/__init__.py": "0a17a4f660593a026332647a72f028db60cb822c228c454fd358b53347c994ec",
+    "models/scheduling.py": "dae22b1f13c583f2fe221468fa9036676febf44ee3bca4b49141049e23282b9a",
+    "models/lora_utils.py": "06adfee1dda4170e202da0f7bf4a901896847217b36eba78ce75fa028062c765",
+    "models/metrics.py": "6e7aff58a35849693c98528514f6c8a77f13e90954d922d5dab646a07d72df1f",
+    "models/algorithm.py": "7948ace710df71b17ac5033f959087de4641119a2adced814d25485215e3b020",
+    "utils/evaluation_runner.py": "7169001898a0b89e0b23ebedfcdaf33b59dc39d3d68a2d16cefb0b63ad92b3d9",
+    "utils/backfill_samsum_rouge_csv.py": "678f5f5e3b85c628ff8b2f154d938b25fb0c8955d2dd301ebd8cdf2843a3c824",
+    "utils/plot_results.py": "e8c78ed2ad55605bf462a84d5ddbeb0a333b731570d752d1e6fe753fbe5d6602",
+    "utils/__init__.py": "0a17a4f660593a026332647a72f028db60cb822c228c454fd358b53347c994ec",
+    "utils/data_utils.py": "4ed7a2ce2ae0e49b6b06f841e4b5d126722d0166e2138f7509e28ba790df63a4",
+    "utils/options.py": "1b0e23db0bbb8ffe2a91301b46367a43eb960eb1b3a70e514af69113aaf0f3f6",
+    "utils/logger.py": "09d602a4bd98735b1a85864754d467c3c8f93a3e3442202d7a1bc2c5c2d8a6ff",
+    "utils/sampling.py": "5294100269362fc1a9246e1838cd4a860273123ac82c0d620a7b6289ae18bdb1",
+    "baselines/random_strategy.py": "d4a8c68aecbf10db01d46e9cc1f14b6b5e17f5863d5c4217428a0a1b69db0646",
+    "baselines/budget_schedule_strategy.py": "e39b2cd8ef8cd54d671b5b154155dce4ee301db78339d807856261d2e1712c79",
+    "baselines/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "baselines/base_strategy.py": "8282f09a0cc1619b4514378ba605f3e15075fbdecb0af942ce5bb18e08384704"
+  },
+  "git_head": "6ab5fedf96bc04697da1216dc722dc470cb52674",
+  "workspace": "?? results/acl_placement_sweep_v1/.submit.lock\n?? scripts/acl_placement_sweep/collect.py\n?? scripts/acl_placement_sweep/run.py\n?? scripts/acl_placement_sweep/submit.sh\n?? scripts/acl_placement_sweep/test_contract.py\n?? scripts/acl_placement_sweep/worker.slurm",
+  "python": "3.9.25 (main, Nov  3 2025, 22:33:05) \n[GCC 11.2.0]",
+  "versions": {
+    "torch": "2.8.0",
+    "transformers": "4.57.6",
+    "datasets": "4.5.0",
+    "numpy": "2.0.2",
+    "peft": "0.17.1"
+  },
+  "cache": {
+    "models_zoo/roberta-base": true,
+    "data_local/qnli": true,
+    "data_local/sst2": true
+  },
+  "created": "2026-12-31T19:52:14.169235",
+  "id": "f21505482bb0b2b3d14ab162042f7a3c3b355edb8954fc6b52fc39c6e33b4433"
+}

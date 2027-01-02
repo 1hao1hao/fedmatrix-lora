@@ -1,0 +1,16 @@
+{
+  "search_records": 540,
+  "search_pairs": 180,
+  "planned_pairs": 180,
+  "complete_cells": 12,
+  "confirm_records": 45,
+  "confirm_pairs": 15,
+  "confirmation": "方向复现",
+  "legacy": {
+    "matched": 45,
+    "max_abs_diff": 0.0,
+    "changes": 0,
+    "check": "复现"
+  },
+  "post_lock_changes": false
+}

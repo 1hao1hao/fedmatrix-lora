@@ -1,0 +1,88 @@
+{
+  "start": "d3639618371665c97dffa6302998cc2e1f3616843729a8d353d8c7213fb2897f",
+  "warmup": "db5008fc3409a865a403fb834ee99dab3e8347077c5bfa577280917f5a9f1549",
+  "clients": [
+    {
+      "client": 0,
+      "n": 20,
+      "v": 2,
+      "selected": false,
+      "small_holdout": true,
+      "reason": "D0.1 holdout below 16"
+    },
+    {
+      "client": 1,
+      "n": 213,
+      "v": 21,
+      "selected": true,
+      "small_holdout": false,
+      "reason": "selected"
+    },
+    {
+      "client": 2,
+      "n": 1,
+      "v": 1,
+      "selected": false,
+      "small_holdout": true,
+      "reason": "training pool below 16"
+    },
+    {
+      "client": 3,
+      "n": 476,
+      "v": 47,
+      "selected": true,
+      "small_holdout": false,
+      "reason": "selected"
+    },
+    {
+      "client": 4,
+      "n": 400,
+      "v": 40,
+      "selected": true,
+      "small_holdout": false,
+      "reason": "selected"
+    },
+    {
+      "client": 5,
+      "n": 49653,
+      "v": 4965,
+      "selected": true,
+      "small_holdout": false,
+      "reason": "selected"
+    },
+    {
+      "client": 6,
+      "n": 132,
+      "v": 13,
+      "selected": false,
+      "small_holdout": true,
+      "reason": "D0.1 holdout below 16"
+    },
+    {
+      "client": 7,
+      "n": 1084,
+      "v": 108,
+      "selected": true,
+      "small_holdout": false,
+      "reason": "selected"
+    },
+    {
+      "client": 8,
+      "n": 593,
+      "v": 59,
+      "selected": false,
+      "small_holdout": false,
+      "reason": "first five already selected"
+    },
+    {
+      "client": 9,
+      "n": 50571,
+      "v": 5057,
+      "selected": false,
+      "small_holdout": false,
+      "reason": "first five already selected"
+    }
+  ],
+  "protocol": "f21505482bb0b2b3d14ab162042f7a3c3b355edb8954fc6b52fc39c6e33b4433",
+  "mem_levels": "40:25:15"
+}

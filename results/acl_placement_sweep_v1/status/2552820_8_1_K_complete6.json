@@ -1,0 +1,11 @@
+{
+  "run_id": "2552820_8",
+  "job_id": "2552820",
+  "task": 8,
+  "attempt": 1,
+  "stage": "search",
+  "state": "K_complete",
+  "time": "2027-01-01T05:21:42.321212",
+  "K": 6,
+  "valid_pairs": 5
+}

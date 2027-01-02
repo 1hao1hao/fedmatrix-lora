@@ -1,0 +1,10 @@
+{
+  "run_id": "2552820_1",
+  "job_id": "2552820",
+  "task": 1,
+  "attempt": 1,
+  "stage": "search",
+  "state": "exit",
+  "time": "2027-01-01T04:42:01.567670",
+  "code": 0
+}
